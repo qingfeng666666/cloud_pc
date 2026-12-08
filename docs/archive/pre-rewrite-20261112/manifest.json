@@ -1,0 +1,87 @@
+[
+  {
+    "source": "shared_components/DESIGN.md",
+    "archive": "docs/archive/pre-rewrite-20261112/shared_components/DESIGN.md",
+    "original_sha256": "8df11a10d9420f29f4f66cb03261aada6b80ae32138fed362ca644f550da9a45"
+  },
+  {
+    "source": "shared_components/design/HOST_PROGRAM.md",
+    "archive": "docs/archive/pre-rewrite-20261112/shared_components/design/HOST_PROGRAM.md",
+    "original_sha256": "7050b380626817a6714be00dc1c88db5254e5fc8aa4c309585decf607e8dd447"
+  },
+  {
+    "source": "shared_components/design/SLAVE_PROGRAM.md",
+    "archive": "docs/archive/pre-rewrite-20261112/shared_components/design/SLAVE_PROGRAM.md",
+    "original_sha256": "6e60ce01cfb73ea1afd05a4ca60d43d3767ec8f5dbe583aba8636f5025b61420"
+  },
+  {
+    "source": "shared_components/design/MANAGEMENT_UI.md",
+    "archive": "docs/archive/pre-rewrite-20261112/shared_components/design/MANAGEMENT_UI.md",
+    "original_sha256": "0b6f1edd16fd60606723dce88d9f0cedc1e3a6d46fb79307b85a374320eed25d"
+  },
+  {
+    "source": "shared_components/design/REMOTE_CONTROL.md",
+    "archive": "docs/archive/pre-rewrite-20261112/shared_components/design/REMOTE_CONTROL.md",
+    "original_sha256": "49af00c2e2240fbecf315e702fbe8593795e020e1a4f69d232d9fb2cc25bfe58"
+  },
+  {
+    "source": "shared_components/design/HOTSPOT_PEER.md",
+    "archive": "docs/archive/pre-rewrite-20261112/shared_components/design/HOTSPOT_PEER.md",
+    "original_sha256": "2c615a27285eb0407c55e8d66d06d95fc3a3c992bd908209ed4b20004971e034"
+  },
+  {
+    "source": "shared_components/design/BINARY_TRANSFER.md",
+    "archive": "docs/archive/pre-rewrite-20261112/shared_components/design/BINARY_TRANSFER.md",
+    "original_sha256": "17879528353a0a4a71297ee0a425a8b2fbbea17a141acdfad219c8616759351d"
+  },
+  {
+    "source": "shared_components/design/GENERIC_SLAVE_RELIABILITY.md",
+    "archive": "docs/archive/pre-rewrite-20261112/shared_components/design/GENERIC_SLAVE_RELIABILITY.md",
+    "original_sha256": "3e0f38cb057bc311d6c1b1f735a1a68a250c4cd16787405eb629f009a7aade91"
+  },
+  {
+    "source": "shared_components/design/CONFIGURATION.md",
+    "archive": "docs/archive/pre-rewrite-20261112/shared_components/design/CONFIGURATION.md",
+    "original_sha256": "dd71e229d6fcffa8b18cc290f5f458a47ce6de0abdf9786c5f3c5e836b071530"
+  },
+  {
+    "source": "host_program/LLM_API.md",
+    "archive": "docs/archive/pre-rewrite-20261112/host_program/LLM_API.md",
+    "original_sha256": "ff90ca2811192e79af919b28c258bdba003522e9f87c32b04f8122856d68cfa7"
+  },
+  {
+    "source": "host_program/MANAGEMENT_SESSION.md",
+    "archive": "docs/archive/pre-rewrite-20261112/host_program/MANAGEMENT_SESSION.md",
+    "original_sha256": "5fdeb6dba8dfb472ee047061bd47ce3adb7e9d583aad8df11401f5e4d1b2a788"
+  },
+  {
+    "source": "host_program/ACTIVITY.md",
+    "archive": "docs/archive/pre-rewrite-20261112/host_program/ACTIVITY.md",
+    "original_sha256": "465b7275155ef4fe5ad9f5d69c569f877890fa53181706fa5946d012bb1d823f"
+  },
+  {
+    "source": "host_program/MANUAL_CONNECT.md",
+    "archive": "docs/archive/pre-rewrite-20261112/host_program/MANUAL_CONNECT.md",
+    "original_sha256": "e9ca68b24197d783cd0b00b31015b9e2af670add0ec5ab8e641e7311f38f1b90"
+  },
+  {
+    "source": "management_ui/HOST_CONNECTION.md",
+    "archive": "docs/archive/pre-rewrite-20261112/management_ui/HOST_CONNECTION.md",
+    "original_sha256": "9c98c1f873795d091f8070affa51bef9f70df38be59c04e19037acc61ae7b774"
+  },
+  {
+    "source": "shared_components/云电脑从机使用说明.md",
+    "archive": "docs/archive/pre-rewrite-20261112/shared_components/云电脑从机使用说明.md",
+    "original_sha256": "c6115d4611fe072319d1f675538135748e429442faa4d5ed2ff12fff6ec600f8"
+  },
+  {
+    "source": "shared_components/HoloLens2从机使用说明.md",
+    "archive": "docs/archive/pre-rewrite-20261112/shared_components/HoloLens2从机使用说明.md",
+    "original_sha256": "b9eb20feb892e4194a40228e9eabf3281cf1cc1244701a498a4c4e7fb781daf5"
+  },
+  {
+    "source": "README.md",
+    "archive": "docs/archive/pre-rewrite-20261112/README.md",
+    "original_sha256": "273a85b3b3ef4ed60c151d39a33c0476e506c786f0158c6b2838224aaf9247bb"
+  }
+]

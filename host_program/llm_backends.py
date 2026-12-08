@@ -196,12 +196,51 @@ class LocalHTTP:
 
 
 class DshBackend(LocalHTTP):
+    nonblocking_current = True
+
+    def __init__(self, config):
+        super().__init__(config)
+        from .dsh_transport import DshTransport
+        self.transport=DshTransport(self.url,config)
+        from .dsh_live import DshLiveCache
+        self.live = DshLiveCache(self)
+
+    def close(self):
+        self.live.close()
+
     def rpc(self, method, body):
-        response = self.http("/api/" + method, {"type": "client-request", "rpcId": str(uuid.uuid4()),
-                            "method": method, "payload": body})["result"]
-        if not response.get("ok"):
-            raise RuntimeError((response.get("error") or {}).get("message", "DSH API 调用失败"))
-        return response.get("value") or {}
+        started = time.monotonic()
+        succeeded = False
+        try:
+            self.ensure_ready()
+            if method=='session.history' and self.transport.modern:
+                history=self.follow_snapshot(body['sessionId'],body.get('maxMessages',20))
+                succeeded=True
+                return history
+            response = self.transport.rpc(method,body,str(uuid.uuid4()))["result"]
+            if not response.get("ok"):
+                raise RuntimeError((response.get("error") or {}).get("message", "DSH API 调用失败"))
+            succeeded = True
+            return response.get("value") or {}
+        finally:
+            logging.getLogger('cloud.host.dsh').info('DSH_RPC method=%s ok=%s elapsed_ms=%d',
+                method, succeeded, int((time.monotonic()-started)*1000))
+
+    def follow_snapshot(self,sid,max_messages=20):
+        from .dsh_live import EventStream
+        stop=threading.Event()
+        stream=EventStream(self.url,stop,self.transport.event_headers(),route='/api/remote.mux')
+        try:
+            stream.send({'type':'open','streamId':'history','endpoint':'session/follow',
+                'payload':{'args':{'request':{'address':{'kind':'session','sessionId':sid},'maxMessages':max_messages}}}})
+            stream.deadline=time.monotonic()+15
+            while True:
+                value=stream.receive()
+                if value.get('type') in ('error','end'):raise RuntimeError('DSH会话订阅失败')
+                frame=value.get('value',{})
+                if value.get('type')=='item' and frame.get('type')=='snapshot':
+                    return {'events':frame.get('records',[]),'hasMore':frame.get('hasMore',False)}
+        finally:stream.close()
 
     def sessions(self, cursor=None):
         items = self.rpc("session.list", {}).get("items", [])
@@ -223,53 +262,17 @@ class DshBackend(LocalHTTP):
     def open(self, sid): return self.current(sid)
 
     def current(self, sid):
-        items = self.rpc("session.list", {}).get("items", [])
-        item = next((i for i in items if i["sessionId"] == sid), None)
-        if item is None: raise ValueError("DSH 会话不存在")
-        history = self.rpc("session.history", {"sessionId": sid, "maxMessages": 20})
-        messages = []
-        partial = {}
-        for row in history.get("events", []):
-            e = row.get("event", {})
-            data = e.get("data") or {}
-            kind = e.get("type")
-            key = (str(data.get("turn")), str(data.get("step")))
-            if kind == "assistant/chunk":
-                chunk = data.get("chunk") or {}
-                blocks = partial.setdefault(key, {})
-                index = chunk.get("index", 0)
-                if chunk.get("type") == "block-start":
-                    blocks[index] = {"type": chunk.get("blockType"), "text": ""}
-                elif chunk.get("type") == "text-delta":
-                    block = blocks.setdefault(index, {"type": "text", "text": ""})
-                    block["text"] = (block["text"] + chunk.get("text", ""))[-65536:]
-                elif chunk.get("type") == "block-end" and isinstance(chunk.get("block"), dict):
-                    blocks[index] = chunk["block"]
-                continue
-            if kind == "tool/call":
-                messages.append({"role": "工具执行", "text": str(data.get("name", "工具")) + " · 已调用"})
-                continue
-            if kind == "tool/result":
-                msg = data.get("message") or {}
-                text = block_text(msg.get("content")) if isinstance(msg, dict) else str(msg)
-                messages.append({"role": "工具结果", "text": ("失败" if data.get("error") else "完成") + "\n" + text[-8000:]})
-                continue
-            if kind not in {"user/message", "assistant/message"}: continue
-            msg = data.get("message") or data
-            if msg.get("source", {}).get("kind") == "plugin": continue
-            if kind == "assistant/message": partial.pop(key, None)
-            messages.extend(visible_blocks(msg.get("content", []), kind.split("/")[0]))
-        for blocks in partial.values():
-            messages.extend(visible_blocks(list(blocks.values())))
-        busy = bool(item.get("running"))
-        return snapshot(messages, busy, run_status=dsh_run_status(history.get("events", []), busy, bool(messages)),
-                        history_more=history.get("hasMore", False))
+        return self.live.current(sid)
+
 
     def send(self, sid, text):
         self.rpc("session.prompt", {"sessionId": sid, "mode": "queue",
                  "content": [{"type": "text", "text": text}]})
+        self.live.submitted(sid)
 
-    def stop(self, sid): self.rpc("session.cancel", {"sessionId": sid})
+    def stop(self, sid):
+        self.rpc("session.cancel", {"sessionId": sid})
+        self.live.submitted(sid, stopped=True)
 
 
 class OpenCodeBackend(LocalHTTP):

@@ -34,3 +34,9 @@ WireGuard 来源：https://git.zx2c4.com/wireguard-android/ 。以固定版本�
 许可文本不等于完整履行源码提供义务。安卓安装包发布前必须完成 [第三方发布检查](docs/THIRD_PARTY_RELEASE.md)，同时发布对应源码归档，不仅提供上游主页链接。
 
 本清单覆盖已识别的安卓依赖，不能代替 Windows/Linux 打包依赖的完整审计；尤其 PySide6/Qt、SciPy、NumPy 等须保留各自的许可证与随包通知。
+
+## 安卓管理界面视频播放
+
+管理界面1.0.10新增AndroidX Media3 / ExoPlayer 1.5.1（Apache-2.0），用于MPEG-TS播放和Android硬件解码。许可和上游声明随APK置于`management_android/app/src/main/assets/licenses/`。来源：https://github.com/androidx/media 。
+
+Linux串流源调用用户自行安装的FFmpeg/NVENC，不把FFmpeg二进制打包进仓库或APK；具体FFmpeg构建的许可证和分发义务由其构建配置决定。

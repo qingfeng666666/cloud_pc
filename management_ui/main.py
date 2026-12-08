@@ -8,15 +8,20 @@ import json
 import sys
 import time
 import uuid
+import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from cloud_pc.management_ui.client import HostClient
+from cloud_pc.management_ui.assistant_browser import AssistantBrowser
 from cloud_pc.management_ui.recent_dialogue import RecentDialogue
 from cloud_pc.management_ui.conversation_preview import compact_conversation
+from cloud_pc.management_ui.slave_click import SlaveClick
 from cloud_pc.shared_components.common.portable_config import ConfigStore
 from cloud_pc.shared_components.common.release import __version__
+
+ASSISTANT_URL = "http://127.0.0.1:18890/"
 
 
 def main():
@@ -45,6 +50,7 @@ def main():
             super().__init__(title="云电脑 · 管理界面 " + __version__)
             self.set_default_size(900, 680)
             self.client = HostClient(args.host_api, config['host_ip'])
+            self.assistant_browser = None
             self.executor = ThreadPoolExecutor(max_workers=3)
             self.page = "home"
             self.generation = 0
@@ -57,6 +63,7 @@ def main():
             self.provider = ""
             self.llm_session = ""
             self.selected_slave = None
+            self.slave_click = SlaveClick()
             self.recent = RecentDialogue(store.path)
             self.connect("destroy", self.on_close)
             css = Gtk.CssProvider()
@@ -72,6 +79,8 @@ def main():
 
         def on_close(self, *_):
             self.closed = True
+            if self.assistant_browser is not None:
+                self.assistant_browser.close()
             if hasattr(self, "timer"):
                 GLib.source_remove(self.timer)
             if not args.smoke_test:
@@ -80,6 +89,7 @@ def main():
             Gtk.main_quit()
 
         def reset(self, page):
+            self.slave_click.reset()
             self.page = page
             self.generation += 1
             self.polling = False
@@ -111,7 +121,8 @@ def main():
                 try:
                     value = store.update({'host_ip': host_ip.get_text().strip()})
                     config.update(value)
-                    self.client.host_ip = value['host_ip']
+                    if self.client.host_ip != value['host_ip']:
+                        self.client.host_ip = value['host_ip']
                     self.work(lambda: self.client.activate(True), lambda result: activate.set_label(
                         "已连接主机" if result.get('ok') else result.get('error', '连接失败')))
                 except Exception as exc:
@@ -133,9 +144,25 @@ def main():
                 button.set_size_request(-1, 64)
                 button.connect("clicked", lambda _, i=index: self.open_page(i))
                 self.root.pack_start(button, False, False, 0)
+            assistant = Gtk.Button(label="个人助手")
+            assistant.connect("clicked", self.open_assistant)
+            self.root.pack_start(assistant, False, False, 0)
             self.blank_footer()
             self.show_all()
             if not args.smoke_test: self.load_slaves()
+
+        def open_assistant(self, *_):
+            if config['role'] == 'host':
+                if not webbrowser.open(ASSISTANT_URL):
+                    self.status.set_text("无法打开默认浏览器")
+                return
+            try:
+                if self.assistant_browser is None or self.assistant_browser.closed:
+                    self.assistant_browser = AssistantBrowser(self.client)
+                if not self.assistant_browser.open():
+                    self.status.set_text("无法打开默认浏览器")
+            except Exception as exc:
+                self.status.set_text("个人助手启动失败：" + str(exc))
 
         def load_slaves(self):
             self.work(self.client.slaves, self.apply_slaves)
@@ -147,10 +174,13 @@ def main():
             for child in self.slave_rows.get_children(): self.slave_rows.remove(child)
             for item in result.get('slaves', []):
                 row = Gtk.Box(spacing=8)
-                title = item.get('name', '') + ' · ' + item['address'] + (' · 在线' if item.get('connected') else ' · 离线')
+                title = item.get('name', '') + ' · ' + item['address'] + (' · 在线' if item.get('connected') else ' · 离线') + (' · 活动' if item.get('active') else '')
                 show = Gtk.Button(label=title)
-                show.connect('clicked', lambda _, s=item: self.open_slave(s))
+                show.connect('clicked', lambda _, s=item: self.click_slave(s))
                 row.pack_start(show, True, True, 0)
+                activity = Gtk.Button(label='取消活动' if item.get('active') else '设为活动')
+                activity.connect('clicked', lambda _, s=item: self.work(lambda: self.client.slaves('active',slave_id=s['id'],enabled=not s.get('active',False)),self.apply_slaves))
+                row.pack_start(activity, False, False, 0)
                 remove = Gtk.Button(label='移除')
                 remove.connect('clicked', lambda _, s=item: self.remove_slave(s))
                 row.pack_start(remove, False, False, 0)
@@ -159,8 +189,24 @@ def main():
             self.show_all()
 
         def open_slave(self, item):
+            self.slave_click.reset()
             self.selected_slave = item
             self.open_page(0)
+
+        def click_slave(self, item):
+            if self.slave_click.click(item['id']) == 'open':
+                self.open_slave(item)
+                return
+            self.status.set_text('正在请求主机连接 · 双击进入截图')
+            self.work(lambda: self.client.slaves('connect', slave_id=item['id']), self.connected_slave)
+
+        def connected_slave(self, generation, result, failure):
+            if generation != self.generation or self.page != 'home': return
+            self.status.set_text(failure or (result.get('error') if not result.get('ok') else '连接请求已处理 · 双击进入截图'))
+            def refresh():
+                if generation == self.generation and self.page == 'home': self.load_slaves()
+                return False
+            GLib.timeout_add(650, refresh)
 
         def add_slave(self):
             dialog = Gtk.Dialog(title='添加从机（保存到主机）', transient_for=self, modal=True)

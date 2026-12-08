@@ -12,6 +12,8 @@ from urllib.parse import urlparse
 CAPABILITY = "management_bridge_v1"
 PUSH_CAPABILITY = "management_push_v1"
 ROUTES = {("GET", "/api/management/current"): "current",
+          ("POST", "/api/management/room-ui"): "room_ui",
+          ("POST", "/api/management/assistant-ui"): "assistant_ui",
           ("POST", "/api/management/slaves"): "slaves",
           ("GET", "/api/management/activity"): "activity",
           ("GET", "/api/slaves"): "slaves",
@@ -23,7 +25,8 @@ ROUTES.update({("POST", "/api/management/llm/" + op): "llm_" + op for op in LLM_
 
 
 class ManagementBridge:
-    def __init__(self, slave_port=9527):
+    def __init__(self, slave_port=9527, auth_key=''):
+        self.auth_key=auth_key
         self.slave_port = slave_port
         self.host_address = os.environ.get("CLOUD_MANAGEMENT_HOST", "10.0.0.2")
         self.registration_port = int(os.environ.get("CLOUD_MANAGEMENT_PORT", "19526"))
@@ -41,7 +44,7 @@ class ManagementBridge:
 
     def register(self, operation, payload):
         data = json.dumps({"operation": operation, "session_id": payload.get("session_id"),
-                           "slave_port": self.slave_port}).encode()
+                          "slave_port": self.slave_port}).encode()
         try:
             import ipaddress
             target = str(ipaddress.IPv4Address(payload.get("host_ip", self.host_address)))

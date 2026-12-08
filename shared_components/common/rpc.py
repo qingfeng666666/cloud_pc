@@ -9,6 +9,7 @@ from common.protocol import TYPE_RELAY_REQUEST
 RPC_CAPABILITY = "correlated_rpc_v1"
 RELAY_CAPABILITY = "host_relay_v1"
 READ_OPERATIONS = frozenset({"file.list", "file.stat"})
+FILE_TOOL_OPERATIONS = frozenset('file.read file.write file.edit file.glob file.grep file.read_image'.split())
 
 
 def error(code: str, message: str) -> dict:
@@ -23,7 +24,7 @@ def validate_request(body: dict) -> tuple[str, str, dict]:
     payload = body.get("payload", {})
     if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
         raise ValueError("request_id must contain 1..128 characters")
-    if not isinstance(operation, str) or operation not in READ_OPERATIONS:
+    if not isinstance(operation, str) or operation not in READ_OPERATIONS | FILE_TOOL_OPERATIONS:
         raise ValueError("unsupported operation")
     if not isinstance(payload, dict):
         raise ValueError("payload must be an object")
@@ -38,7 +39,10 @@ def execute_read(files, body: dict) -> dict:
     try:
         request_id, operation, payload = validate_request(body)
         path = payload.get("path", "/")
-        if operation == "file.list":
+        if operation in FILE_TOOL_OPERATIONS:
+            from slave.native_files import execute
+            result = execute(files, operation, payload)
+        elif operation == "file.list":
             result = {"path": path, "entries": files.list_dir(path)}
         else:
             result = {"path": path, **files.file_stat(path)}

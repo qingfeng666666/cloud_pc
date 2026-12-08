@@ -1,0 +1,5 @@
+AndroidX Media3 / ExoPlayer 1.5.1
+Copyright The Android Open Source Project / the project contributors.
+Licensed under Apache License, Version 2.0; see ANDROIDX-MEDIA3-APACHE-2.0.txt.
+Upstream: https://github.com/androidx/media
+Media3 is used for receiving MPEG-TS video and Android hardware decoding.

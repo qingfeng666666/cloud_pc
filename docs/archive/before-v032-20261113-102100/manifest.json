@@ -1,0 +1,10 @@
+[
+  {
+    "source": "docs/design/overall.md",
+    "sha256": "980c3f3d5b12a39ad950b01a2c80bf01b5d8d85758ccd4d62d91f00c39322f35"
+  },
+  {
+    "source": "docs/design/llm-api.md",
+    "sha256": "9efe383d20a961778efe6dd618fd748f859a64100df586f733e8eb5cac0f955b"
+  }
+]

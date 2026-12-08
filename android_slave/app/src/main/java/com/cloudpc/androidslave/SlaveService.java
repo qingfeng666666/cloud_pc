@@ -11,6 +11,7 @@ import android.util.Log;
 import com.wireguard.android.backend.GoBackend;
 import com.wireguard.android.backend.Tunnel;
 import com.wireguard.config.Config;
+import com.wireguard.android.backend.Statistics;
 
 import java.io.ByteArrayInputStream;
 import java.net.InetAddress;
@@ -31,10 +32,12 @@ public final class SlaveService extends Service {
     private GoBackend backend;
     private Tunnel tunnel;
     private CldcServer server;
-    private HandCsvReceiver handReceiver;
-    private AlxrLogReceiver logReceiver;
+    private String runningConfig="";
     private String vpnIp = "";
     private int slavePort = 9527;
+    private NetworkDiagnostics networkDiagnostics;
+    private long statsRx = -1, statsTx = -1;
+    private volatile boolean destroying;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -42,6 +45,10 @@ public final class SlaveService extends Service {
         SlaveRuntimeLog.record("service_create", "", null);
         getSystemService(NotificationManager.class).createNotificationChannel(
                 new NotificationChannel(CHANNEL, "云电脑从机", NotificationManager.IMPORTANCE_LOW));
+        networkDiagnostics = new NetworkDiagnostics(this, () -> {
+            if (!destroying) worker.execute(() -> { if (!destroying) logWireGuardStats(); });
+        });
+        networkDiagnostics.start();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -85,6 +92,8 @@ public final class SlaveService extends Service {
             backend.setState(tunnel, Tunnel.State.UP, config);
             vpnIp = ip;
             SlaveRuntimeLog.record("wireguard_up", "ip=" + ip, null);
+            statsRx = statsTx = -1;
+            logWireGuardStats();
             updateStatus("");
         } catch (Exception error) {
             SlaveRuntimeLog.record("wireguard_start_failed", "", error);
@@ -94,11 +103,15 @@ public final class SlaveService extends Service {
     }
 
     private void startSlave(String name) {
-        if (server != null) { updateStatus("从机已启动"); return; }
         String stage = "cldc_9527";
         try {
             JsonSettings settings = new JsonSettings(this, "slave.json", new org.json.JSONObject()
                 .put("name", "AndroidSlave").put("port", 9527).put("root", "shared"), null);
+            String fingerprint=new org.json.JSONObject().put("name",settings.getString("name","AndroidSlave"))
+                .put("port",settings.getInt("port",9527)).put("root",settings.getString("root","shared"))
+                .put("host_ips",settings.getArray("host_ips")).put("relay_ips",settings.getArray("relay_ips")).put("binary_devices",settings.getArray("binary_devices")).toString();
+            if(server!=null&&fingerprint.equals(runningConfig)){updateStatus("从机已启动，配置未变化");return;}
+            if(server!=null){SlaveRuntimeLog.record("slave_config_reload","changed=true",null);stopSlave();}
             slavePort = settings.getInt("port", 9527);
             if (slavePort < 1 || slavePort > 65535) throw new IllegalArgumentException("port 必须为1至65535");
             java.io.File shared = new java.io.File(settings.getString("root", "shared"));
@@ -108,15 +121,8 @@ public final class SlaveService extends Service {
                     shared,
                     getCacheDir(),
                     name == null || name.isEmpty() ? "AndroidSlave" : name);
-            server.start();
-            stage = "recording_9541";
-            handReceiver = new HandCsvReceiver(shared);
-            handReceiver.start();
-            SlaveRuntimeLog.record("recording_listening", "TCP 9541", null);
-            stage = "alxr_logs_9999";
-            logReceiver = new AlxrLogReceiver(shared);
-            logReceiver.start();
-            SlaveRuntimeLog.record("startup_ready", "ip=0.0.0.0 TCP " + slavePort + "/9541 UDP 9999", null);
+            server.start();runningConfig=fingerprint;
+            SlaveRuntimeLog.record("startup_ready", "ip=0.0.0.0 TCP " + slavePort, null);
             updateStatus("");
         } catch (Exception error) {
             Log.e(TAG, "start failed", error);
@@ -142,20 +148,47 @@ public final class SlaveService extends Service {
 
     private void stopSlave() {
         SlaveRuntimeLog.record("slave_stop", "", null);
-        if (logReceiver != null) { logReceiver.close(); logReceiver = null; }
-        if (handReceiver != null) { handReceiver.close(); handReceiver = null; }
         if (server != null) { server.close(); server = null; }
+        runningConfig="";
     }
 
     private void stopWireGuard() {
         if (backend != null && tunnel != null) {
+            logWireGuardStats();
             try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
             catch (Exception error) { Log.w(TAG, "WireGuard stop", error); SlaveRuntimeLog.record("wireguard_stop_failed", "", error); }
         }
         backend = null;
         tunnel = null;
         vpnIp = "";
+        statsRx = statsTx = -1;
         SlaveRuntimeLog.record("wireguard_stopped", "", null);
+    }
+
+    /** Read local backend counters only; no network probes or keepalive changes. */
+    private void logWireGuardStats() {
+        if (backend == null || tunnel == null) return;
+        try {
+            Statistics stats = backend.getStatistics(tunnel);
+            long latest = 0;
+            for (com.wireguard.crypto.Key key : stats.peers()) {
+                Statistics.PeerStats peer = stats.peer(key);
+                latest = Math.max(latest, peer.latestHandshakeEpochMillis());
+            }
+            long rx = stats.totalRx(), tx = stats.totalTx();
+            long rxDelta = statsRx < 0 || rx < statsRx ? -1 : rx - statsRx;
+            long txDelta = statsTx < 0 || tx < statsTx ? -1 : tx - statsTx;
+            long now = System.currentTimeMillis();
+            long age = latest == 0 || latest > now ? -1 : now - latest;
+            SlaveRuntimeLog.record("wireguard_stats", "state=" + backend.getState(tunnel)
+                + " peers=" + stats.peers().length + " latest_handshake_ms=" + latest
+                + " handshake_age_ms=" + age + " rx_bytes=" + rx + " tx_bytes=" + tx
+                + " rx_delta=" + rxDelta + " tx_delta=" + txDelta
+                + " stats_stale=" + stats.isStale(), null);
+            statsRx = rx; statsTx = tx;
+        } catch (Exception error) {
+            SlaveRuntimeLog.record("wireguard_stats_failed", "", error);
+        }
     }
 
     private void updateStatus(String message) {
@@ -185,6 +218,8 @@ public final class SlaveService extends Service {
     }
 
     @Override public void onDestroy() {
+        destroying = true;
+        if (networkDiagnostics != null) { networkDiagnostics.close(); networkDiagnostics = null; }
         SlaveRuntimeLog.record("service_destroy", "", null);
         worker.execute(() -> { stopSlave(); stopWireGuard(); });
         worker.shutdown();

@@ -1,7 +1,8 @@
 """Passive local snapshot capture for a running Cloud Slave.
 
-The service deliberately never sends screen or microphone data over the
-network.  It maintains only these two files below the configured slave root:
+Capture is disabled until explicitly configured by the host. While enabled it
+maintains snapshots below the configured slave root and can send them to the
+host-configured authenticated HTTP endpoint:
 
 ``runtime_snapshot/latest_screen.jpg``
     A compressed desktop screenshot, atomically replaced every 0.5 seconds.
@@ -9,8 +10,8 @@ network.  It maintains only these two files below the configured slave root:
     The most recent completed VAD-confirmed microphone utterance, atomically
     replaced after speech ends.
 
-The host can retrieve either file later through the normal explicit file
-download request.  There is no push channel and no historical archive.
+The host may also retrieve these files through the normal file channel. No
+application-specific playback or avatar controls are implemented here.
 """
 
 from __future__ import annotations
@@ -240,10 +241,6 @@ class RuntimeSnapshotCapture:
         self._audio_writer_thread: threading.Thread | None = None
         self._audio_start_thread: threading.Thread | None = None
         self._audio_stream = None
-        # Set while the slave itself plays avatar speech.  The audio callback
-        # owns VAD resets, avoiding cross-thread mutation of VAD state.
-        self._avatar_playing = threading.Event()
-        self._suppression_seen = False
         self._speech_queue: queue.Queue[tuple[np.ndarray, int]] = queue.Queue(maxsize=1)
         self._raw_snapshot_queue: queue.Queue[tuple[np.ndarray, int]] = queue.Queue(maxsize=1)
         self._raw_chunks: deque[np.ndarray] = deque()
@@ -351,20 +348,6 @@ class RuntimeSnapshotCapture:
             self._raw_chunks.clear()
             self._raw_sample_count = 0
         logger.info("runtime_snapshot_capture_disabled")
-
-    def set_avatar_playback(self, active: bool) -> None:
-        """Exclude locally played avatar audio from microphone snapshots."""
-        if active:
-            self._avatar_playing.set()
-            # Discard a segment that may have completed immediately before
-            # playback began, rather than writing the avatar's first syllable.
-            while True:
-                try:
-                    self._speech_queue.get_nowait()
-                except queue.Empty:
-                    break
-        else:
-            self._avatar_playing.clear()
 
     def configure_push(self, enabled: bool, endpoint: str = "", token: str = "", slave_name: str = "") -> dict:
         """Enable/disable explicit host snapshot push.
@@ -482,18 +465,6 @@ class RuntimeSnapshotCapture:
                 vad = self._vad
                 if vad is None:
                     return
-                if self._avatar_playing.is_set():
-                    if not self._suppression_seen:
-                        vad.reset()
-                        self._suppression_seen = True
-                        logger.info("runtime_snapshot_vad_suppressed_avatar_playback")
-                    return
-                if self._suppression_seen:
-                    # Never join the end of avatar audio to a later user
-                    # utterance after playback stops.
-                    vad.reset()
-                    self._suppression_seen = False
-                    logger.info("runtime_snapshot_vad_resumed_after_avatar_playback")
                 raw_samples = np.asarray(indata[:, 0], dtype=np.float32)
                 if self.SAVE_RAW_MICROPHONE:
                     self._retain_raw_microphone(raw_samples, rate)

@@ -30,10 +30,26 @@ final class JsonSettings {
             }
             persist();
         }
+        if ("slave.json".equals(name)) {
+            boolean changed=false;
+            if (values.has("auth_key")) { values.remove("auth_key"); changed=true; }
+            changed=HostAccessConfig.migrate(values)||changed;
+            if (changed) persist();
+        }
+        if ("slave.json".equals(name) && !values.has("local_services")) {
+            values.put("local_services",new org.json.JSONArray()); persist();
+        }
+        if ("slave.json".equals(name) && !values.has("binary_devices")) {
+            values.put("binary_devices",new org.json.JSONArray()); persist();
+        }
     }
     synchronized String getString(String key, String fallback) { return values.optString(key, fallback); }
     synchronized boolean getBoolean(String key, boolean fallback) { return values.optBoolean(key, fallback); }
     synchronized int getInt(String key, int fallback) { return values.optInt(key, fallback); }
+    synchronized org.json.JSONArray getArray(String key) {
+        org.json.JSONArray array=values.optJSONArray(key);
+        return array==null ? new org.json.JSONArray() : array;
+    }
     Editor edit() { return new Editor(); }
     private JSONObject readValues() throws IOException {
         try {
@@ -57,6 +73,7 @@ final class JsonSettings {
         final Map<String,Object> changes = new LinkedHashMap<>();
         Editor putString(String key, String value) { changes.put(key, value); return this; }
         Editor putBoolean(String key, boolean value) { changes.put(key, value); return this; }
+        Editor putArray(String key, org.json.JSONArray value) { changes.put(key,value); return this; }
         Editor remove(String key) { changes.put(key, null); return this; }
         void apply() {
             synchronized (JsonSettings.this) {

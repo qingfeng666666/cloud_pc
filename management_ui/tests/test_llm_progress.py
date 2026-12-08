@@ -41,14 +41,14 @@ class ProgressTests(unittest.TestCase):
         for expected in ['思考摘要', '摘要', 'read', '结果', '回复']: self.assertIn(expected, text)
 
     def test_dsh_chunk_replaced_by_final(self):
-        b = DshBackend({'url': 'http://127.0.0.1:3080'})
+        from cloud_pc.host_program.dsh_live import Conversation
+        state = Conversation()
         events = [
             {'type': 'assistant/chunk', 'data': {'turn': 1, 'step': 1, 'chunk': {'type': 'block-start', 'index': 0, 'blockType': 'reasoning'}}},
             {'type': 'assistant/chunk', 'data': {'turn': 1, 'step': 1, 'chunk': {'type': 'text-delta', 'index': 0, 'text': '摘要'}}}]
         def read():
-            b.rpc = Mock(side_effect=[{'items': [{'sessionId': 's', 'running': True}]},
-                                     {'events': [{'event': e} for e in events]}])
-            return b.current('s')['text']
+            for index, e in enumerate(events): state.apply(dict(e, seq=index))
+            return state.snapshot()['text']
         self.assertIn('摘要', read())
         events.append({'type': 'assistant/message', 'data': {'turn': 1, 'step': 1, 'message': {
             'content': [{'type': 'reasoning', 'text': '摘要'}, {'type': 'text', 'text': '回复'}]}}})

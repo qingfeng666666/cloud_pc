@@ -18,6 +18,7 @@ public final class MainActivity extends Activity {
     private static final int VPN_REQUEST = 1001;
     private EditText config;
     private EditText name;
+    private EditText hostIpsInput, relayIpsInput;
     private TextView status;
     private JsonSettings settings;
 
@@ -55,7 +56,7 @@ public final class MainActivity extends Activity {
         try {
             settings = new JsonSettings(this, "slave.json", new org.json.JSONObject()
                 .put("name", "AndroidSlave").put("port", 9527).put("root", "shared")
-                .put("host_ip", "10.0.0.2").put("host_registration_port", 19526)
+                .put("host_ips", new org.json.JSONArray().put("10.0.0.2")).put("relay_ips",new org.json.JSONArray()).put("host_registration_port", 19526)
                 .put("wireguard_config", ""), getPreferences(0));
             name.setText(settings.getString("name", "AndroidSlave"));
             config.setText(settings.getString("wireguard_config", ""));
@@ -69,6 +70,20 @@ public final class MainActivity extends Activity {
         TextView configPath = new TextView(this);
         configPath.setText("配置文件：" + settings.file);
         configPath.setTextIsSelectable(true); box.addView(configPath);
+        TextView hostLabel=new TextView(this);
+        hostLabel.setText("主机 IP（多个用逗号分隔）");box.addView(hostLabel);
+        hostIpsInput=new EditText(this);hostIpsInput.setSingleLine(true);
+        org.json.JSONArray allowed=settings.getArray("host_ips");
+        java.util.List<String> ips=new java.util.ArrayList<>();
+        for(int i=0;i<allowed.length();i++) ips.add(allowed.optString(i));
+        hostIpsInput.setText(android.text.TextUtils.join(",",ips));
+        box.addView(hostIpsInput);
+        TextView relayLabel=new TextView(this);relayLabel.setText("中转从机 IP（可选，填写手机看到的转发来源）");box.addView(relayLabel);
+        relayIpsInput=new EditText(this);relayIpsInput.setSingleLine(true);
+        java.util.List<String> relayValues=new java.util.ArrayList<>();org.json.JSONArray relayArray=settings.getArray("relay_ips");
+        for(int i=0;i<relayArray.length();i++)relayValues.add(relayArray.optString(i));
+        relayIpsInput.setText(android.text.TextUtils.join(",",relayValues));box.addView(relayIpsInput);
+        TextView policyHelp=new TextView(this);policyHelp.setText("修改后点启动从机保存并生效。旧版白名单先保留在主机IP中，中转地址请移到下栏。");box.addView(policyHelp);
         Button start = new Button(this);
         start.setText("启动 WireGuard");
         start.setOnClickListener(v -> startWithConsent());
@@ -100,10 +115,16 @@ public final class MainActivity extends Activity {
         logs.setOnClickListener(v -> {
             TextView content = new TextView(this); content.setTextIsSelectable(true);
             ScrollView logScroll = new ScrollView(this); logScroll.addView(content);
-            try { content.setText(SlaveRuntimeLog.path() + "\n\n" + SlaveRuntimeLog.tail()); }
-            catch (Exception ex) { content.setText(ex.toString()); }
-            new android.app.AlertDialog.Builder(this).setTitle("从机运行日志（最近64KB）")
-                .setView(logScroll).setPositiveButton("关闭", null).show();
+            String text;
+            try { text = SlaveRuntimeLog.tail(); } catch (Exception ex) { text = ex.toString(); }
+            final String latest = text;
+            content.setText(SlaveRuntimeLog.path() + "\n\n" + latest);
+            new android.app.AlertDialog.Builder(this).setTitle("从机运行日志（最新100条）")
+                .setView(logScroll).setNeutralButton("复制100条", (dialog, which) -> {
+                    android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("从机运行日志", latest));
+                    android.widget.Toast.makeText(this, "已复制最新日志", android.widget.Toast.LENGTH_SHORT).show();
+                }).setPositiveButton("关闭", null).show();
         });
         box.addView(logs);
         Button licenses = new Button(this);
@@ -180,9 +201,24 @@ public final class MainActivity extends Activity {
         status.setText("已请求启动 WireGuard（不启动从机）；请查看常驻通知中的状态");
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        SlaveRuntimeLog.visibility(true);
+    }
+
+    @Override protected void onStop() {
+        SlaveRuntimeLog.visibility(false);
+        super.onStop();
+    }
+
     private boolean saveSettings() {
         try {
+            org.json.JSONArray ips=HostAccessConfig.parse(hostIpsInput.getText().toString(),true);
+            org.json.JSONArray relays=HostAccessConfig.parse(relayIpsInput.getText().toString(),false);
+            java.util.Set<String> direct=new java.util.HashSet<>();for(int i=0;i<ips.length();i++)direct.add(ips.getString(i));
+            for(int i=0;i<relays.length();i++)if(direct.contains(relays.getString(i)))throw new IllegalArgumentException("同一IP不能同时填在主机和中转栏");
             settings.edit().putString("name", name.getText().toString().trim())
+                .putArray("host_ips",ips).putArray("relay_ips",relays).remove("host_ip").remove("allowed_hosts")
                 .putString("wireguard_config", config.getText().toString()).apply();
             return true;
         } catch (Exception error) {

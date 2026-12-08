@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import nullcontext
 import json
 import logging
 import os
@@ -18,7 +19,7 @@ OPERATIONS = {"providers", "sessions", "create", "open", "current", "send", "sto
 
 
 class LLMService:
-    def __init__(self, config_path=None, backends=None, state_path=None):
+    def __init__(self, config_path=None, backends=None, state_path=None, *, send_max_bytes=16384):
         default = Path.home() / ".config/cloud_pc/llm.json"
         self.config_path = Path(config_path or os.environ.get("CLOUD_LLM_CONFIG") or default)
         fallback = Path(__file__).with_name("llm_config.json")
@@ -28,6 +29,7 @@ class LLMService:
             self.config = json.loads(fallback.read_text(encoding="utf-8"))
         if 'llm' in self.config: self.config = self.config['llm']
         self.backends = backends if backends is not None else {}
+        self.send_max_bytes = send_max_bytes
         self.lock = threading.RLock()
         self.session_locks = {}
         self.stopped = set()
@@ -51,6 +53,73 @@ class LLMService:
                 self.db.execute("UPDATE requests SET result=? WHERE id=?", (json.dumps(saved, ensure_ascii=False), rid))
         self.db.commit()
         if str(state) != ":memory:" and os.name != "nt": Path(state).chmod(0o600)
+        self.db.execute("CREATE TABLE IF NOT EXISTS session_lists (provider TEXT PRIMARY KEY, updated REAL, pages TEXT)")
+        self.db.commit()
+        self.list_cache = {p: {"updated": updated, "pages": json.loads(pages)}
+                           for p, updated, pages in self.db.execute("SELECT provider,updated,pages FROM session_lists")}
+        self.list_threads = {}
+        self.list_errors = {}
+
+    def refresh_sessions(self, provider, check_ready_only=False):
+        with self.lock:
+            if self.queue_exit.is_set() or provider in self.list_threads:
+                return
+            thread = threading.Thread(target=self._refresh_sessions, args=(provider, check_ready_only),
+                                      daemon=True, name="llm-list-" + provider)
+            self.list_threads[provider] = thread
+            thread.start()
+
+    def _refresh_sessions(self, provider, check_ready_only=False):
+        started = time.monotonic()
+        try:
+            backend = self.backend(provider)
+            if check_ready_only and callable(getattr(backend, 'ensure_ready', None)):
+                # A persisted fresh list does not prove the native service is
+                # still alive. Selection checks readiness without blocking UI
+                # reads or unnecessarily fetching the entire list again.
+                backend.ensure_ready()
+                with self.lock: self.list_errors.pop(provider, None)
+                return
+            pages, cursor = {}, None
+            for _ in range(100):
+                if self.queue_exit.is_set(): return
+                key = cursor or ""
+                if key in pages: raise ValueError("LLM 会话列表分页游标重复")
+                rows, following = backend.sessions(cursor)
+                pages[key] = {"sessions": rows, "next_cursor": following}
+                if not following: break
+                cursor = following
+            else:
+                raise ValueError("LLM 会话列表超过100页，保留已有缓存")
+            updated = time.time()
+            with self.lock:
+                if self.queue_exit.is_set(): return
+                self.db.execute("INSERT OR REPLACE INTO session_lists VALUES(?,?,?)",
+                                (provider, updated, json.dumps(pages, ensure_ascii=False)))
+                self.db.commit()
+                self.list_cache[provider] = {"updated": updated, "pages": pages}
+                self.list_errors.pop(provider, None)
+            LOG.info("LLM_LIST_CACHE provider=%s pages=%s elapsed_ms=%s", provider,
+                     len(pages), int((time.monotonic() - started) * 1000))
+        except Exception as exc:
+            with self.lock: self.list_errors[provider] = type(exc).__name__
+            LOG.warning("LLM_LIST_CACHE provider=%s failed=%s; retaining previous list", provider, type(exc).__name__)
+        finally:
+            with self.lock: self.list_threads.pop(provider, None)
+
+    def cached_sessions(self, provider, cursor=None):
+        with self.lock:
+            cached = self.list_cache.get(provider)
+            fresh = bool(cached and time.time() - cached["updated"] < 60)
+            self.refresh_sessions(provider, check_ready_only=fresh)
+            page = (cached or {}).get("pages", {}).get(cursor or "")
+            if cached and page is None:
+                raise ValueError("会话列表已更新，请返回第一页")
+            return {"ok": True, "provider": provider,
+                    **(page or {"sessions": [], "next_cursor": None}),
+                    "cached": True, "cache_updated_at": cached["updated"] if cached else None,
+                    "refreshing": provider in self.list_threads,
+                    "cache_error": self.list_errors.get(provider, "")}
 
     def backend(self, provider):
         if provider not in BACKENDS: raise ValueError("不支持的 LLM")
@@ -82,13 +151,13 @@ class LLMService:
         if operation == "sessions":
             cursor = body.get("cursor")
             if cursor is not None and (not isinstance(cursor, str) or len(cursor) > 2048): raise ValueError("Invalid cursor")
-            rows, following = backend.sessions(cursor)
-            return {"ok": True, "provider": provider, "sessions": rows, "next_cursor": following}
+            return self.cached_sessions(provider, cursor)
         if operation != "create" and (not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", sid)):
             raise ValueError("请选择有效会话")
         with self.lock:
             target_lock = self.session_locks.setdefault((provider, sid), threading.RLock())
-        with target_lock:
+        read_cached = operation in {'open', 'current'} and getattr(backend, 'nonblocking_current', False)
+        with nullcontext() if read_cached else target_lock:
             if operation in {"open", "current"}:
                 result = getattr(backend, operation)(sid)
                 key = (provider, sid)
@@ -117,8 +186,12 @@ class LLMService:
             rid = body.get("request_id")
             if not isinstance(rid, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,96}", rid): raise ValueError("Invalid request_id")
             text = body.get("text", "")
-            if operation == "send" and (not isinstance(text, str) or not text.strip() or
-                    len(text.encode()) > 16384 or "\0" in text): raise ValueError("输入不能为空，最多16KB")
+            if operation == "send":
+                if not isinstance(text, str) or not text.strip() or "\0" in text:
+                    raise ValueError("输入不能为空或包含 NUL 字符")
+                input_bytes = len(text.encode("utf-8"))
+                if input_bytes > self.send_max_bytes:
+                    raise ValueError(f"输入正文超限：实际 {input_bytes} 字节，上限 {self.send_max_bytes} 字节（UTF-8）")
             fingerprint = hashlib.sha256(json.dumps([operation, provider, sid, text], ensure_ascii=False).encode()).hexdigest()
             with self.lock:
                 previous = self.db.execute("SELECT number, fingerprint, result FROM requests WHERE id=?", (rid,)).fetchone()
@@ -133,9 +206,13 @@ class LLMService:
             try:
                 if operation == "create":
                     result.update(session_id=backend.create(), ok=True, message="已新建会话", stage="created")
+                    self.refresh_sessions(provider)
                 else:
                     status = backend.current(sid)
                     if operation == "send":
+                        if getattr(backend, 'nonblocking_current', False) and (
+                                not status.get('available') or status.get('stale')):
+                            raise ConnectionError('DSH 会话状态尚未同步，未提交操作，请稍后重试')
                         if status.get("busy") or self.queued.get((provider, sid)):
                             with self.lock:
                                 if sum(len(q) for q in self.queued.values()) >= 64: raise ValueError('排队消息已满')
@@ -185,6 +262,8 @@ class LLMService:
                 try:
                     backend = self.backend(key[0])
                     status = backend.current(key[1])
+                    if getattr(backend, 'nonblocking_current', False) and (
+                            not status.get('available') or status.get('stale')): continue
                     if status.get('busy'): continue
                 except Exception:
                     continue  # Retry only status reads; never replay a send.
@@ -212,6 +291,8 @@ class LLMService:
 
     def close(self):
         self.queue_exit.set()
+        with self.lock: list_threads = list(self.list_threads.values())
+        for thread in list_threads: thread.join()
         if self.queue_thread: self.queue_thread.join()
         for backend in self.backends.values(): backend.close()
         self.db.close()

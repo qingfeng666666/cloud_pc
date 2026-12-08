@@ -17,6 +17,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from logging.handlers import RotatingFileHandler
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common.release import __version__
@@ -28,6 +29,15 @@ def setup_logging(level: str = "INFO"):
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+
+
+def enable_file_logging(root):
+    os.makedirs(root, exist_ok=True)
+    path=os.path.join(root,'slave.log')
+    handler=RotatingFileHandler(path,maxBytes=2_000_000,backupCount=2,encoding='utf-8')
+    handler.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s',datefmt='%H:%M:%S'))
+    logging.getLogger().addHandler(handler)
+    return path
 
 
 def main():
@@ -54,6 +64,8 @@ def main():
         args.root = str(root if root.is_absolute() else store.path.parent / root)
     except (ValueError, OSError) as error: parser.error(str(error))
 
+    from slave.console import disable_quick_edit
+    quick_edit_disabled=disable_quick_edit()
     setup_logging(args.log_level)
     logging.getLogger('slave').info('配置文件：%s', store.path)
 
@@ -80,26 +92,30 @@ def main():
 
     # exe 控制台默认隐藏：日志同时写入 {root}/slave.log，便于排查音频/连接问题。
     try:
-        log_file = os.path.join(cfg.ROOT_DIR, "slave.log")
-        file_handler = logging.FileHandler(log_file, encoding="utf-8")
-        file_handler.setFormatter(logging.Formatter(
-            "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-            datefmt="%H:%M:%S",
-        ))
-        logging.getLogger().addHandler(file_handler)
+        log_file = enable_file_logging(cfg.ROOT_DIR)
         logger.info("File log enabled: %s", log_file)
+        logger.info('Console Quick Edit disabled: %s',quick_edit_disabled)
+        logger.info('Reliability fix: 20261015; disconnect=session-only; subprocess_decode=nonfatal')
+        logger.info('配置文件：%s',store.path)
     except Exception as exc:  # noqa: BLE001 - 日志失败不影响从机运行
         logger.warning("File log not enabled: %s", exc)
 
     # 自动开放防火墙端口
-    open_port(args.port)
+    firewall_ok=open_port(args.port)
+    if not firewall_ok:
+        logger.warning('Firewall setup not confirmed for TCP %s; listening does not guarantee remote access',args.port)
     logger.info("=" * 50)
     logger.info(f"Cloud PC Slave {__version__} — {SLAVE_NAME}")
     logger.info(f"  Root: {ROOT_DIR}")
     logger.info(f"  Listen: TCP:{args.port}")
     logger.info("=" * 50)
 
-    server = SlaveServer()
+    server = SlaveServer(binary_devices=settings.get('binary_devices', []),listen_port=args.port,
+                         management_port=settings.get('management_port',19528),
+                         allowed_hosts=settings.get('allowed_hosts',[]),
+                         local_services=settings.get('local_services',[]),
+                         binary_auth_keys=settings.get('binary_auth_keys',{}),
+                         task_storage=str(store.path.parent/'.state'/'slave_tasks.sqlite3'))
 
     async def run():
         shutdown_requested = False
@@ -107,6 +123,9 @@ def main():
             shutdown_requested = await server.start()
         except KeyboardInterrupt:
             logger.info("Keyboard interrupt...")
+        except Exception:
+            logger.exception('Slave server failed')
+            raise
         finally:
             await server.stop()
             if shutdown_requested:

@@ -19,6 +19,7 @@ from typing import Any
 
 MAGIC = b"CLDC"
 VERSION = 0x0001
+MAX_JSON_BYTES = 8 * 1024 * 1024
 HEADER_SIZE = 12  # 4 + 2 + 2 + 4
 
 # ── 消息类型 — 控制类 ──────────────────────────────────
@@ -82,21 +83,16 @@ TYPE_EXEC = 0x0201           # 执行命令 (主机 → 从机)
 TYPE_TASK_STATUS = 0x0202    # 任务状态 (从机 → 主机)
 TYPE_TASK_OUTPUT = 0x0203    # 任务输出 (从机 → 主机)
 TYPE_TASK_KILL = 0x0204      # 终止任务 (主机 → 从机)
+TYPE_TASK_QUERY = 0x0205     # Query durable task state/output by task_id
+TYPE_TASK_QUERY_RESULT = 0x0285
+TYPE_TASK_KILL_RESULT = 0x0284
 
-# ── UE MCP 类 ─────────────────────────────────────────
-
-TYPE_UE_MCP_CALL = 0x0401    # 从机本机调用 UnrealMCP (主机 → 从机)
-TYPE_DH_BRIDGE_CALL = 0x0402 # 从机本机调用 DigitalHumanBridge TCP (主机 → 从机)
-TYPE_DH_STREAM_OPEN = 0x0403  # 打开持续 DigitalHumanBridge 姿势流
-TYPE_DH_STREAM_FRAME = 0x0404 # 向持续姿势流写入一帧
-TYPE_DH_STREAM_CLOSE = 0x0405 # 关闭持续姿势流
-TYPE_DH_AUDIO_PLAY = 0x0406   # 播放语音 (主机 → 从机)：audio(base64 WAV) + delay_ms
-TYPE_DH_PERFORMANCE_PACKAGE = 0x0407  # 一句数字人表演包：wav + face_frames + body_package
-TYPE_UE_MCP_RESULT = 0x0481  # UnrealMCP 返回结果 (从机 → 主机)
-TYPE_DH_BRIDGE_RESULT = 0x0482 # DigitalHumanBridge 返回结果 (从机 → 主机)
-TYPE_DH_STREAM_RESULT = 0x0483 # 持续姿势流打开/关闭结果 (从机 → 主机)
-TYPE_DH_AUDIO_RESULT = 0x0486 # 语音播放结果 (从机 → 主机)
-TYPE_DH_PERFORMANCE_RESULT = 0x0487 # 表演包接收结果 (从机 → 主机)
+# 0x0401..0x0407 domain-specific UE/avatar messages removed.
+# Applications use configured generic TCP tunnels / their own MCP instead.
+TYPE_LOCAL_REQUEST = 0x0901
+TYPE_LOCAL_RESULT = 0x0981
+REQUEST_ID_CAPABILITY = 'request_id_v1'
+TASK_QUERY_CAPABILITY = 'task_query_v1'
 
 # ── 消息类型 — 错误 ────────────────────────────────────
 
@@ -108,12 +104,17 @@ TYPE_RPC_REQUEST = 0x0701
 TYPE_RELAY_REQUEST = 0x0702
 TYPE_RPC_RESULT = 0x0781
 TYPE_RELAY_RESULT = 0x0782
+TYPE_BINARY_PREPARE = 0x0801  # JSON control: authorize an independent binary transfer
+TYPE_PEER_CONTROL = 0x0B01  # host-authorized hotspot peer operations
+TYPE_PEER_RESULT = 0x0B81
+TYPE_BINARY_RESULT = 0x0881
 
 # ── 打包 / 解包 ────────────────────────────────────────
 
 def pack_message(msg_type: int, payload: dict[str, Any] | None = None) -> bytes:
     """将消息类型和 payload 打包为二进制消息"""
     body = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
+    if len(body)>MAX_JSON_BYTES: raise ValueError('CLDC JSON frame exceeds 8 MiB')
     header = struct.pack(">4sHHI", MAGIC, VERSION, msg_type, len(body))
     return header + body
 
@@ -123,6 +124,8 @@ def unpack_header(data: bytes) -> tuple[int, int, int]:
     magic, version, msg_type, length = struct.unpack(">4sHHI", data[:HEADER_SIZE])
     if magic != MAGIC:
         raise ValueError(f"Invalid magic: {magic!r}, expected {MAGIC!r}")
+    if version != VERSION or length > MAX_JSON_BYTES:
+        raise ValueError('Unsupported CLDC version or oversized JSON frame')
     return version, msg_type, length
 
 
@@ -130,7 +133,9 @@ def unpack_message(data: bytes) -> tuple[int, dict[str, Any]]:
     """从完整消息解析 (msg_type, payload_dict)"""
     version, msg_type, length = unpack_header(data)
     payload_bytes = data[HEADER_SIZE:HEADER_SIZE + length]
+    if len(payload_bytes)!=length: raise ValueError('Incomplete CLDC payload')
     payload = json.loads(payload_bytes.decode("utf-8")) if payload_bytes else {}
+    if not isinstance(payload,dict): raise ValueError('CLDC payload must be a JSON object')
     return msg_type, payload
 
 
@@ -139,9 +144,9 @@ def unpack_message(data: bytes) -> tuple[int, dict[str, Any]]:
 class MessageReader:
     """从 asyncio StreamReader 中逐条读取完整消息"""
 
-    def __init__(self, reader: "asyncio.StreamReader"):
+    def __init__(self, reader: "asyncio.StreamReader", initial: bytes = b""):
         self._reader = reader
-        self._buffer = b""
+        self._buffer = initial
 
     async def read_one(self) -> tuple[int, dict[str, Any]]:
         """读取一条完整消息，返回 (msg_type, payload_dict)"""

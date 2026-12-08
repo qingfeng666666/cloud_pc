@@ -15,10 +15,11 @@ LLM_DEFAULTS = {
     'opencode': {'enabled': True, 'url': 'http://127.0.0.1:4096',
                  'start_command': ['opencode', 'serve', '--hostname', '127.0.0.1', '--port', '4096']}}
 DEFAULTS = {
-    'host': {'headless': True, 'slaves': [], 'current_slaves': [], 'relay_grants': [],
+    'host': {'remote_control': {'display': ':20', 'ffmpeg': '', 'xauthority': '', 'apps_file': '', 'gpu': 0, 'bitrate': 3000000}, 'headless': True, 'slaves': [], 'current_slaves': [], 'relay_grants': [],
              'management_bind': '0.0.0.0', 'management_port': 19526, 'management_interval': 5,
              'log_level': 'INFO', 'llm': LLM_DEFAULTS},
-    'slave': {'root': 'shared', 'port': 9527, 'name': socket.gethostname(), 'log_level': 'INFO'},
+    'slave': {'root': 'shared', 'port': 9527, 'name': socket.gethostname(), 'log_level': 'INFO', 'binary_devices': [], 'management_port': 19528,
+              'allowed_hosts': ['10.0.0.2'], 'local_services': []},
     'management': {'role': 'slave', 'host_ip': '10.0.0.2', 'last_dialogue': None}}
 
 
@@ -54,16 +55,32 @@ class ConfigStore:
 
     def validate(self, value):
         if self.kind == 'host':
-            for key in ('slaves', 'current_slaves', 'relay_grants'):
+            from common.slave_targets import normalize_targets
+            normalize_targets(value['slaves'])
+            for key in ('current_slaves', 'relay_grants'):
                 if not isinstance(value[key], list) or any(not isinstance(x, str) for x in value[key]):
                     raise ValueError(key + ' 必须是字符串数组')
             if not isinstance(value['llm'], dict): raise ValueError('llm 必须是对象')
+            remote=value.get('remote_control',{})
+            if not isinstance(remote,dict): raise ValueError('remote_control 必须为对象')
+            for field in ('display','ffmpeg','xauthority','apps_file'):
+                if field in remote and not isinstance(remote[field],str): raise ValueError('remote_control.'+field+' 必须为字符串')
+            if 'bitrate' in remote and (type(remote['bitrate']) is not int or not 500000<=remote['bitrate']<=20000000): raise ValueError('remote_control.bitrate 必须为500000至20000000的整数')
+            if 'gpu' in remote and (type(remote['gpu']) is not int or remote['gpu']<0): raise ValueError('remote_control.gpu 必须为非负整数')
             if not isinstance(value['headless'], bool): raise ValueError('headless 必须是布尔值')
             if not isinstance(value['management_bind'], str): raise ValueError('management_bind 必须是字符串')
             if not isinstance(value['management_interval'], (float, int)) or value['management_interval'] <= 0:
                 raise ValueError('management_interval 必须大于0')
             port = value['management_port']
         elif self.kind == 'slave':
+            from common.host_policy import normalize_hosts
+            normalize_hosts(value['allowed_hosts'])
+            for key in ('allowed_hosts','local_services'):
+                if not isinstance(value[key],list) or any(not isinstance(x,str) for x in value[key]): raise ValueError(key+' 必须为字符串数组')
+            if type(value['management_port']) is not int or not 1<=value['management_port']<=65535:
+                raise ValueError('management_port 必须是1至65535的整数')
+            if not isinstance(value['binary_devices'],list) or any(not isinstance(x,str) for x in value['binary_devices']):
+                raise ValueError('binary_devices 必须是 IP:端口 字符串数组')
             if not isinstance(value['root'], str) or not value['root'].strip(): raise ValueError('root 不能为空')
             if not isinstance(value['name'], str) or not value['name'].strip(): raise ValueError('name 不能为空')
             port = value['port']

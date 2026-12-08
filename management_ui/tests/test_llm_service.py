@@ -4,10 +4,11 @@ import sys
 import tempfile
 import threading
 import unittest
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, patch, MagicMock, PropertyMock
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
@@ -54,12 +55,23 @@ class LLMTests(unittest.TestCase):
         self.assertNotIn(('codex', 'session-1'), self.service.working_since)
     def test_selection_history_and_create(self):
         self.assertEqual(len(self.service.dispatch("providers", {})["providers"]), 3)
+        self.service._refresh_sessions("codex")
         self.assertEqual(self.call("sessions")["sessions"][0]["id"], "session-1")
         self.assertIn("历史内容", self.call("open")["text"])
         created = self.call("create", request_id="new-1")
         self.assertEqual(created["session_id"], "new-session")
         self.assertEqual(self.call("create", request_id="new-1"), created)
         self.assertEqual(self.backend.calls.count("create"), 1)
+
+    def test_session_list_uses_cache_and_retains_it_on_failure(self):
+        self.service._refresh_sessions("codex")
+        def fail(cursor=None): raise TimeoutError("unavailable")
+        self.backend.sessions = fail
+        self.assertEqual(self.call("sessions")["sessions"][0]["id"], "session-1")
+        self.service._refresh_sessions("codex")
+        result = self.call("sessions")
+        self.assertEqual(result["sessions"][0]["id"], "session-1")
+        self.assertEqual(result["cache_error"], "TimeoutError")
 
     def test_status_text_retry_preserves_working_timer(self):
         with patch('cloud_pc.host_program.llm_service.time.monotonic', return_value=100):
@@ -77,6 +89,30 @@ class LLMTests(unittest.TestCase):
         result = self.call('current')
         self.assertFalse(result['ok'])
         self.assertEqual(result['run_status']['state'], 'disconnected')
+        self.assertEqual(self.backend.calls, [])
+
+    def test_cached_reads_do_not_wait_for_write_lock(self):
+        self.backend.nonblocking_current = True
+        lock = threading.RLock()
+        self.service.session_locks[('codex', 'session-1')] = lock
+        held = threading.Event(); release = threading.Event()
+        def hold():
+            with lock:
+                held.set(); release.wait(2)
+        thread = threading.Thread(target=hold); thread.start(); held.wait(1)
+        try:
+            started = time.monotonic()
+            self.assertTrue(self.call('current')['ok'])
+            self.assertLess(time.monotonic()-started, .2)
+        finally:
+            release.set(); thread.join()
+
+    def test_stale_cache_never_submits_or_replays_send(self):
+        self.backend.nonblocking_current = True
+        self.backend.current = lambda sid: {'ok': True, 'available': True, 'stale': True, 'busy': False}
+        result = self.call('send', request_id='stale-send', text='hello')
+        self.assertFalse(result['ok'])
+        self.assertEqual(self.call('send', request_id='stale-send', text='hello'), result)
         self.assertEqual(self.backend.calls, [])
     def test_send_once_stop_once_and_busy_queue(self):
         submitted = self.call("send", request_id="send-1", text="你好\n第二行")
@@ -158,6 +194,23 @@ class LLMTests(unittest.TestCase):
 
 
 class APITests(unittest.IsolatedAsyncioTestCase):
+    async def test_host_start_does_not_instantiate_or_prefetch_llm(self):
+        api = HostAPI()
+        server = MagicMock()
+        server.__aenter__ = AsyncMock(return_value=server)
+        server.__aexit__ = AsyncMock(return_value=False)
+        server.serve_forever = AsyncMock(side_effect=asyncio.CancelledError)
+        api.routed_capture.start = MagicMock()
+        api.management.start = AsyncMock()
+        api.close = AsyncMock()
+        with patch('asyncio.start_server', AsyncMock(return_value=server)), \
+                patch.object(HostAPI, 'llm', new_callable=PropertyMock) as llm:
+            llm.side_effect = AssertionError('host startup touched LLM')
+            with self.assertRaises(asyncio.CancelledError): await api.start()
+            llm.assert_not_called()
+            self.assertIsNone(api._llm)
+        api.close.assert_awaited_once()
+
     async def test_host_api_uses_integrated_backend_and_guards_access(self):
         api = HostAPI()
         backend = FakeBackend()
@@ -229,7 +282,12 @@ class BackendWireTests(unittest.TestCase):
             dsh = DshBackend({"url": url, "cwd": "/tmp"})
             self.assertEqual(dsh.sessions()[0][0]["id"], "dsh-test")
             self.assertEqual(dsh.create(), "dsh-new")
-            self.assertIn("DSH 回复", dsh.open("dsh-test")["text"])
+            result = dsh.open("dsh-test")
+            deadline = time.monotonic() + 3
+            while not result.get('available') and time.monotonic() < deadline:
+                time.sleep(.01)
+                result = dsh.current('dsh-test')
+            self.assertIn("DSH 回复", result["text"])
             dsh.send("dsh-test", "你好"); dsh.stop("dsh-test")
             oc = OpenCodeBackend({"url": url, "cwd": "/tmp/workspace"})
             self.assertEqual(oc.sessions()[0][0]["id"], "oc-test")
@@ -243,6 +301,7 @@ class BackendWireTests(unittest.TestCase):
             self.assertEqual(post["parts"], [{"type":"text", "text":"你好"}])
             self.assertTrue(any("directory=" in p for _,p,_ in calls if p.startswith("/session")))
         finally:
+            dsh.close()
             server.shutdown(); server.server_close()
 
 

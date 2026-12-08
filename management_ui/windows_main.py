@@ -5,16 +5,21 @@ import json
 import queue
 import uuid
 import time
+import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 
 from cloud_pc.management_ui.client import HostClient
+from cloud_pc.management_ui.assistant_browser import AssistantBrowser
 from cloud_pc.management_ui.recent_dialogue import RecentDialogue
 from cloud_pc.management_ui.conversation_preview import compact_conversation
+from cloud_pc.management_ui.slave_click import SlaveClick
 from cloud_pc.shared_components.common.portable_config import ConfigStore
 from cloud_pc.shared_components.common.release import __version__
+
+ASSISTANT_URL = "http://127.0.0.1:18890/"
 
 
 class Window:
@@ -27,6 +32,7 @@ class Window:
         settings = self.store.load()
         self.config = {'role': settings['role'], 'host_ip': settings['host_ip']}
         self.selected_slave = None
+        self.slave_click = SlaveClick()
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.results = queue.Queue()
         self.generation = 0
@@ -41,6 +47,7 @@ class Window:
         self.next_cursor = None
         self.closed = False
         self._client = None
+        self.assistant_browser = None
         self.frame = ttk.Frame(root, padding=16)
         self.frame.pack(fill="both", expand=True)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -51,6 +58,8 @@ class Window:
 
     def close(self):
         self.closed = True
+        if self.assistant_browser is not None:
+            self.assistant_browser.close()
         if self._client: self.pool.submit(self._client.release)
         self.pool.shutdown(wait=False)
         self.root.destroy()
@@ -58,11 +67,14 @@ class Window:
     def client(self):
         url = "http://127.0.0.1:" + ("19527" if self.config["role"] == "host" else "19528")
         if self._client is None or self._client.base_url != url or self._client.host_ip != self.config['host_ip']:
+            if self.assistant_browser is not None:
+                self.assistant_browser.close(); self.assistant_browser = None
             if self._client: self.pool.submit(self._client.release)
             self._client = HostClient(url, self.config['host_ip'])
         return self._client
 
     def reset(self, page):
+        self.slave_click.reset()
         self.generation += 1
         self.page = page
         self.polling = False
@@ -78,6 +90,8 @@ class Window:
         self.status = ttk.Label(self.frame, text="正在从主机读取从机列表…"); self.status.pack(fill="x")
         for index, name in ((2, "LLM 对话界面"), (3, "主机运行状态")):
             ttk.Button(self.frame, text=name, command=lambda i=index: self.open(i)).pack(fill="x", pady=12, ipady=12)
+        ttk.Button(self.frame, text="个人助手",
+                   command=self.open_assistant).pack(fill="x", pady=12, ipady=12)
         # Settings via application menu, not another home entry.
         menu = tk.Menu(self.root)
         menu.add_command(label="连接设置", command=self.settings)
@@ -85,6 +99,19 @@ class Window:
         self.root.config(menu=menu)
         ttk.Frame(self.frame, height=80).pack(side="bottom", fill="x")
         self.load_slaves()
+
+    def open_assistant(self):
+        if self.config['role'] == 'host':
+            if not webbrowser.open(ASSISTANT_URL):
+                messagebox.showerror("个人助手", "无法打开默认浏览器")
+            return
+        try:
+            if self.assistant_browser is None or self.assistant_browser.closed:
+                self.assistant_browser = AssistantBrowser(self.client())
+            if not self.assistant_browser.open():
+                messagebox.showerror("个人助手", "无法打开默认浏览器")
+        except Exception as exc:
+            messagebox.showerror("个人助手", "启动失败：" + str(exc))
 
     def load_slaves(self):
         if self.page == -1: self.work(self.client().slaves, "slaves")
@@ -102,6 +129,13 @@ class Window:
     def open_slave(self, item):
         self.selected_slave = item
         self.render(0)
+
+    def click_slave(self, item):
+        if self.slave_click.click(item['id']) == 'open':
+            self.open_slave(item)
+            return
+        self.status.config(text='正在请求主机连接 · 双击进入截图')
+        self.work(lambda: self.client().slaves('connect', slave_id=item['id']), 'connect_slave')
 
     def settings(self):
         dialog = tk.Toplevel(self.root)
@@ -312,15 +346,20 @@ class Window:
                 self.pending = False
             if generation != self.generation:
                 continue
+            if kind == 'connect_slave':
+                self.status.config(text=error or (result.get('error') if not result.get('ok') else '连接请求已处理 · 双击进入截图'))
+                self.root.after(650, lambda g=generation: self.load_slaves() if g == self.generation and self.page == -1 else None)
+                continue
             if kind == "slaves":
                 if error or not result.get("ok"):
                     self.status.config(text=error or result.get("error", "读取失败")); continue
                 for widget in self.slave_rows.winfo_children(): widget.destroy()
                 for item in result.get("slaves", []):
                     row = ttk.Frame(self.slave_rows); row.pack(fill="x", pady=5)
-                    title = f"{item.get('name', '')} · {item['address']} · " + ("在线" if item.get('connected') else "离线")
-                    ttk.Button(row, text=title, command=lambda s=item: self.open_slave(s)).pack(side="left", fill="x", expand=True)
+                    title = f"{item.get('name', '')} · {item['address']} · " + ("在线" if item.get('connected') else "离线") + (' · 活动' if item.get('active') else '')
+                    ttk.Button(row, text=title, command=lambda s=item: self.click_slave(s)).pack(side="left", fill="x", expand=True)
                     ttk.Button(row, text="移除", command=lambda s=item: self.remove_slave(s)).pack(side="right")
+                    ttk.Button(row,text='取消活动' if item.get('active') else '设为活动',command=lambda s=item:self.work(lambda:self.client().slaves('active',slave_id=s['id'],enabled=not s.get('active',False)),"slaves")).pack(side="right")
                 self.status.config(text="列表来自主机 · 添加／移除保存到主机 host.json")
                 continue
             if kind in {"providers", "sessions", "create", "open"}:

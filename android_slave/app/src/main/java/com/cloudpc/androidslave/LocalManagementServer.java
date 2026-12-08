@@ -28,9 +28,10 @@ final class LocalManagementServer implements AutoCloseable {
         diagnosticFile = new File(root, "management_diagnostics.json");
         try {
             settings = new JsonSettings(context, "slave.json", new JSONObject()
-                .put("host_ip", "10.0.0.2").put("host_registration_port", 19526), null);
+                .put("host_ips",new org.json.JSONArray().put("10.0.0.2")).put("host_registration_port",19526), null);
         } catch (Exception error) { throw new IOException("无法读取 slave.json", error); }
-        hostAddress = settings.getString("host_ip", "10.0.0.2");
+        org.json.JSONArray hostIps=settings.getArray("host_ips");
+        hostAddress=hostIps.optString(0,"");
         hostRegistrationPort = settings.getInt("host_registration_port", 19526);
         slavePort = port;
     }
@@ -42,9 +43,8 @@ final class LocalManagementServer implements AutoCloseable {
                 return error("主机 IP 必须是有效的 IPv4 地址");
             socket.connect(new InetSocketAddress(target, hostRegistrationPort), 5000);
             socket.setSoTimeout(5000);
-            byte[] data = new JSONObject().put("operation", operation)
-                .put("session_id", body.optString("session_id"))
-                .put("slave_port", slavePort).toString().getBytes(StandardCharsets.UTF_8);
+            byte[] data = new JSONObject().put("operation",operation).put("session_id",body.optString("session_id"))
+                .put("slave_port",slavePort).toString().getBytes(StandardCharsets.UTF_8);
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             out.writeInt(0x434c4443); out.writeShort(1); out.writeShort(0x0701);
             out.writeInt(data.length); out.write(data); out.flush();
@@ -81,12 +81,13 @@ final class LocalManagementServer implements AutoCloseable {
     }
     JSONObject selfProbe() { return diagnostics(); }
 
-    synchronized void connected(Object owner, Sender sender) {
+    synchronized void connected(Object owner, Sender sender) {connected(owner,sender,null);}
+    synchronized void connected(Object owner, Sender sender,String logicalHost) {
         hosts.add(owner);
         senders.put(owner, sender);
-        if (owner instanceof Socket) {
-            hostAddress = ((Socket) owner).getInetAddress().getHostAddress();
-        settings.edit().putString("host_ip", hostAddress).apply();
+        if(logicalHost!=null&&android.util.Patterns.IP_ADDRESS.matcher(logicalHost).matches()&&!logicalHost.contains(":")) {
+            hostAddress=logicalHost;
+            // Runtime route hint only: never rewrite the user's configured host list.
         }
         record("host_connected", null);
     }
@@ -140,9 +141,14 @@ final class LocalManagementServer implements AutoCloseable {
                 return new JSONObject().put("ok", true).put("transport", "binder")
                     .put("host_connected", !hosts.isEmpty()).put("diagnostics", diagnostics());
         }
-        if ("management_activate".equals(operation)) return register("activate", body);
-        if ("management_release".equals(operation)) return register("release", body);
-        if (!Arrays.asList("current", "send", "stop", "slaves", "screenshot", "activity",
+        if ("management_activate".equals(operation)||"management_release".equals(operation)) {
+            boolean connected;synchronized(this){connected=!senders.isEmpty();}
+            // Established CLDC identifies the actual device even behind a proxy/NAT.
+            // A submitted activation is not replayed through bootstrap after a timeout.
+            if(connected)return request(operation,body);
+            return register("management_activate".equals(operation)?"activate":"release",body);
+        }
+        if (!Arrays.asList("current", "send", "stop", "slaves", "screenshot", "activity", "remote_control", "room_ui", "assistant_ui",
                 "llm_providers", "llm_sessions", "llm_create", "llm_open", "llm_current", "llm_send", "llm_stop").contains(operation))
             return error("Unsupported local management operation");
         return request(operation, body);

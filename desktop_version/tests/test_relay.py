@@ -116,8 +116,8 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
 
             server1 = await asyncio.start_server(serve, "127.0.0.1", 0)
             server2 = await asyncio.start_server(serve, "127.0.0.2", 0)
-            source = SlaveClient("127.0.0.1", server1.sockets[0].getsockname()[1], "source")
-            target = SlaveClient("127.0.0.2", server2.sockets[0].getsockname()[1], "target")
+            source = SlaveClient("127.0.0.1", server1.sockets[0].getsockname()[1], "source", allow_legacy=True)
+            target = SlaveClient("127.0.0.2", server2.sockets[0].getsockname()[1], "target", allow_legacy=True)
             router = RelayRouter({"source": source, "target": target},
                                  [(source.host_ip, target.host_ip, "file.list"),
                                   (target.host_ip, source.host_ip, "file.list")])

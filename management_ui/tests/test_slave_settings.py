@@ -13,6 +13,23 @@ from host.api_server import HostAPI
 
 
 class SlaveSettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_connect_existing_slave_without_changing_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ConfigStore('host', Path(directory) / 'host.json'); store.load()
+            before = store.path.read_bytes()
+            api = HostAPI(config_store=store, management_state=Path(directory) / 'owner.json')
+            from host.connection import SlaveClient
+            client = SlaveClient('192.0.2.1', 9527)
+            api.register_client(client)
+            client.manual_connect = AsyncMock(return_value={'ok': True, 'started': True})
+            result = await api.slave_settings({'action': 'connect', 'slave_id': client.slave_id})
+            self.assertTrue(result['ok'])
+            client.manual_connect.assert_awaited_once()
+            self.assertEqual(store.path.read_bytes(), before)
+            self.assertFalse((await api.slave_settings({'action': 'connect', 'slave_id': 'missing'}))['ok'])
+            self.assertFalse((await api.slave_settings({'action': 'connect', 'slave_id': []}))['ok'])
+            await api.close()
+
     async def test_add_remove_persists_without_touching_llm(self):
         with tempfile.TemporaryDirectory() as directory:
             store = ConfigStore('host', Path(directory) / 'host.json')

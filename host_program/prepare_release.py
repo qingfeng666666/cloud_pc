@@ -31,6 +31,7 @@ def main():
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / name, destination)
     shutil.copytree(source / 'docs', target / 'docs', dirs_exist_ok=True)
+    shutil.copytree(source / 'shared_components/design', target / 'shared_components/design', dirs_exist_ok=True)
     shutil.copytree(source / 'android_slave/app/src/main/assets/licenses', target / 'third_party_licenses',
                     dirs_exist_ok=True)
     for label, module in [('主机', 'host_program.main'), ('从机', 'shared_components.slave.main'),

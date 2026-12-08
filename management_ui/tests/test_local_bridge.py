@@ -5,6 +5,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
@@ -16,7 +17,7 @@ from cloud_pc.host_program.android_current import AndroidCurrentChannel
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_local_http_cldc_host_roundtrip(self):
-        bridge = ManagementBridge()
+        bridge = ManagementBridge(auth_key='a'*64)
         bridge.start(0)
         called = []
         async def request(slave_id, kind, body, reply, timeout):
@@ -30,7 +31,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         from cloud_pc.host_program.activity import ActivityFeed
         from cloud_pc.host_program.management_session import ManagementSessions
         slave = SimpleNamespace(slave_id="local", host_ip="127.0.0.1", port=9527,
-            address="127.0.0.1:9527", state="online", set_management_required=lambda *_: None)
+            address="127.0.0.1:9527", state="online", auth_key='a'*64, set_management_required=lambda *_: None,
+            is_connected=True, reconnect_management=AsyncMock())
         api = SimpleNamespace(request=request, activity=ActivityFeed(), _clients={"local": slave})
         api.management = ManagementSessions(api)
         await api.management.start("127.0.0.1", 0)

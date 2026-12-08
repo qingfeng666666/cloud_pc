@@ -1,5 +1,14 @@
 # 云电脑独立管理界面
 
+## 个人助手入口（2026-12-08）
+
+Linux GTK 与 Windows Tk 首页新增「个人助手」：
+
+- 主机角色：默认浏览器直接打开 `http://127.0.0.1:18890/`，使用 SSE。
+- 从机角色：本机回环页面桥 → 本机 19528 管理通道 → 主机 `/api/management/assistant-ui` → 18890；页面以 `?transport=poll` 长轮询。
+
+Windows EXE：`/mnt/old-linux/cloud_pc_releases/management_windows/1.0.24/CloudManagement.exe`。Linux 重启 `/home/qf/file/云电脑管理界面.sh` 使用当前源码。Windows 从机需要 `CloudSlave-1.0.24.exe`（含 `assistant_ui` 路由）；Linux 从机重启后加载当前 `shared_components/slave/management_bridge.py`。
+
 ## 当前发布（2026-10-09 同步版）
 
 最新配置入口改为程序同目录 `management.json`，角色、两个从机槽位和上次对话都写入同一个文件。Windows 在 EXE 旁，Linux 在启动脚本旁；不再使用用户目录的两份配置。详见 [配置规则](../shared_components/design/CONFIGURATION.md)。安卓对应管理界面为 1.1.5，从机为 0.5.23；下文早期版本号仅为变更记录。

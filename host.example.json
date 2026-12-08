@@ -6,5 +6,12 @@
   "management_bind": "0.0.0.0",
   "management_port": 19526,
   "management_interval": 5,
-  "log_level": "INFO"
+  "log_level": "INFO",
+  "remote_control": {
+    "display": ":20",
+    "ffmpeg": "",
+    "xauthority": "",
+    "gpu": 0,
+    "bitrate": 3000000
+  }
 }

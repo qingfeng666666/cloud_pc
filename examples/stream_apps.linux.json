@@ -1,0 +1,41 @@
+{
+  "apps": [
+    {
+      "id": "terminal-native",
+      "title": "终端",
+      "mode": "native_desktop",
+      "command": [
+        "/usr/bin/xfce4-terminal",
+        "--disable-server",
+        "--title=CloudPC-Native"
+      ],
+      "window_title": "CloudPC-Native",
+      "display": ":0"
+    },
+    {
+      "id": "terminal-virtual",
+      "title": "GPU 桌面终端",
+      "mode": "gpu_virtual",
+      "command": [
+        "/usr/bin/xfce4-terminal",
+        "--disable-server",
+        "--title=CloudPC-Virtual"
+      ],
+      "window_title": "CloudPC-Virtual",
+      "display": ":20"
+    },
+    {
+      "id": "offscreen-demo",
+      "title": "离屏交互示例",
+      "mode": "offscreen",
+      "command": [
+        "/usr/bin/python3",
+        "-u",
+        "/mnt/old-linux/cloud_pc/shared_components/remote_control/offscreen_example.py"
+      ],
+      "width": 640,
+      "height": 360,
+      "pixel_format": "bgra"
+    }
+  ]
+}

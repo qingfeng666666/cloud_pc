@@ -21,9 +21,13 @@ def main():
     source = runtime / 'cloud_pc'
     dist = root / 'dist'
     dist.mkdir(exist_ok=True)
-    for module, package in [('PyInstaller', 'pyinstaller'), ('PySide6', 'PySide6-Essentials'),
-                            ('PIL', 'Pillow'), ('numpy', 'numpy'), ('scipy', 'scipy'),
-                            ('sounddevice', 'sounddevice')]:
+    sys.path.insert(0,str(source/'shared_components'))
+    from common.release import __version__
+    dependencies=[('PyInstaller','pyinstaller')]
+    if 'CloudHost' in args.targets:dependencies += [('PySide6','PySide6-Essentials')]
+    if 'CloudManagement' in args.targets:dependencies += [('PIL','Pillow')]
+    if 'CloudSlave' in args.targets:dependencies += [('PIL','Pillow'),('numpy','numpy'),('scipy','scipy'),('sounddevice','sounddevice')]
+    for module, package in dependencies:
         if importlib.util.find_spec(module) is None:
             subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--index-url', args.pip_index_url, package])
     common = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile',
@@ -51,19 +55,18 @@ def main():
                               '--specpath', str(root / 'build')] + extra + [str(entry)])
         result = subprocess.run([str(dist / (name + '.exe')), '--version'],
                                 cwd=dist, capture_output=True, text=True, timeout=60)
-        if result.returncode or result.stdout.strip() != '1.0.0':
+        if result.returncode or result.stdout.strip() != __version__:
             raise RuntimeError(f'{name} version smoke failed: {result.stdout} {result.stderr}')
         print('VERSION_SMOKE_OK', name, flush=True)
-    env = os.environ.copy()
-    result = subprocess.run([str(dist / 'CloudManagement.exe'), '--smoke-test'], cwd=dist,
-                            env=env, capture_output=True, text=True, timeout=60)
-    if result.returncode:
-        raise RuntimeError('Management UI smoke failed: ' + result.stderr)
-    print('MANAGEMENT_UI_SMOKE_OK', result.stdout.strip(), flush=True)
+    if 'CloudManagement' in args.targets:
+        result = subprocess.run([str(dist / 'CloudManagement.exe'), '--smoke-test'], cwd=dist,
+                                capture_output=True, text=True, timeout=60)
+        if result.returncode:raise RuntimeError('Management UI smoke failed: ' + result.stderr)
+        print('MANAGEMENT_UI_SMOKE_OK', result.stdout.strip(), flush=True)
     subprocess.check_call([sys.executable, str(source / 'host_program/collect_binary_licenses.py'),
                            '--output', str(dist / 'ThirdPartyLicenses.zip')])
-    manifest = {'version': '1.0.0', 'files': {}}
-    for name in [name + '.exe' for name in entries] + ['ThirdPartyLicenses.zip']:
+    manifest = {'version': __version__, 'files': {}}
+    for name in [name + '.exe' for name in args.targets] + ['ThirdPartyLicenses.zip']:
         path = dist / name
         manifest['files'][path.name] = {'bytes': path.stat().st_size,
                                        'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}

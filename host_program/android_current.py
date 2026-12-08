@@ -25,6 +25,8 @@ class AndroidCurrentChannel:
         self._foreground_reads = asyncio.Semaphore(2)
         self._view_epoch = 0
         self.stats = {"management_requests": 0}
+        self._busy_queue=asyncio.Queue(maxsize=16)
+        self._busy_worker=None
 
     async def request(self, kind, body, reply):
         result = await self.api.request(self.client.slave_id, kind, body, reply, timeout=10)
@@ -40,6 +42,9 @@ class AndroidCurrentChannel:
             await asyncio.Future()  # Wait for pushed frames; no business polling.
         finally:
             unsubscribe()
+            if self._busy_worker:
+                self._busy_worker.cancel()
+                await asyncio.gather(self._busy_worker,return_exceptions=True)
             tasks = list(self._tasks)
             for task in tasks: task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -52,10 +57,15 @@ class AndroidCurrentChannel:
         if len(self._tasks) >= 16:
             LOG.warning("Management push capacity reached slave=%s", self.client.slave_id)
             # Never execute a request twice or silently queue unbounded work.
-            task = asyncio.create_task(self.request(0x0606, {"request_id": request_id,
-                "result": {"ok": False, "error": "主机管理请求繁忙；未自动重发"}}, 0x0686))
-            self._tasks.add(task)
-            task.add_done_callback(self._finished)
+            try:self._busy_queue.put_nowait(request_id)
+            except asyncio.QueueFull:
+                # A bounded rejection path must not create one task per input.
+                # Closing makes all pending UI requests fail explicitly.
+                writer=getattr(self.client,'_writer',None)
+                if writer:writer.close()
+                return
+            if self._busy_worker is None or self._busy_worker.done():
+                self._busy_worker=asyncio.create_task(self._reject_busy())
             return
         self._seen.add(request_id)
         self._recent.append(request_id)
@@ -68,6 +78,18 @@ class AndroidCurrentChannel:
         self._tasks.add(task)
         task.add_done_callback(self._finished)
 
+    async def _reject_busy(self):
+        while not self._busy_queue.empty():
+            rid=self._busy_queue.get_nowait()
+            try:
+                await asyncio.wait_for(self.client.send(0x0606,{'request_id':rid,'result':
+                    {'ok':False,'code':'BUSY','error':'主机管理请求繁忙；该请求未执行，未自动重发'}}),1)
+            except (ConnectionError,OSError,asyncio.TimeoutError):
+                writer=getattr(self.client,'_writer',None)
+                if writer:writer.close()
+                return
+            finally:self._busy_queue.task_done()
+
     def _finished(self, task):
         self._tasks.discard(task)
         if not task.cancelled() and task.exception():
@@ -76,14 +98,18 @@ class AndroidCurrentChannel:
 
     async def _scheduled(self, event, epoch):
         operation = event.get("operation")
-        background = operation in {"llm_current", "current", "screenshot", "activity"}
+        payload = event.get("payload") or {}
+        # The assistant page's long-poll is a read: keep it off the ordered
+        # mutation lane so a waiting poll never blocks SEND/STOP/create.
+        assistant_read = operation == "assistant_ui" and payload.get("method") == "GET"
+        background = operation in {"llm_current", "current", "screenshot", "activity"} or assistant_read
         readonly = background or operation in {"llm_providers", "llm_sessions", "llm_open"}
         # 'slaves' also supports add/remove: conservatively keep it on the
         # ordered mutation lane, along with SEND/STOP/create.
         gate = self._background_reads if background else self._foreground_reads if readonly else self._mutations
         started = time.monotonic()
         async with gate:
-            if background and epoch != self._view_epoch:
+            if background and not assistant_read and epoch != self._view_epoch:
                 await self.request(0x0606, {"request_id": event["send_id"], "result":
                     {"ok": False, "code": "superseded", "error": "读取请求已过期"}}, 0x0686)
                 return
@@ -98,15 +124,32 @@ class AndroidCurrentChannel:
             raise ValueError("Invalid management request ID")
         operation, body = event.get("operation"), event.get("payload", {})
         activity_id = None
+        session = None
         try:
             if not isinstance(body, dict):
                 raise ValueError("Invalid management body")
             body = dict(body)
-            denied = self.api.management.authorize(body.pop("_management_session", None), self.client.address)
-            if denied:
+            session=body.pop("_management_session",None)
+            identity=getattr(self.client,"management_address",self.client.address)
+            denied=self.api.management.authorize(session,identity)
+            if operation=="management_activate":
+                result=await self.api.management.activate(body.get("session_id"),identity)
+            elif operation=="management_release":
+                result=self.api.management.release(body.get("session_id"),identity)
+            elif denied:
                 result = denied
             elif isinstance(operation, str) and operation.startswith("llm_"):
                 result = await self.api.llm_request(operation[4:], body, self.client.host_ip)
+            elif operation == "room_ui":
+                from cloud_pc.host_program.room_ui import request as room_ui_request
+                result = await asyncio.to_thread(room_ui_request, body)
+            elif operation == "assistant_ui":
+                from cloud_pc.host_program.assistant_ui import request as assistant_ui_request
+                result = await asyncio.to_thread(assistant_ui_request, body)
+            elif operation == "remote_control":
+                from cloud_pc.host_program.remote_control import RemoteControls
+                if not hasattr(self.api,'remote_controls'): self.api.remote_controls=RemoteControls(self.api)
+                result=await self.api.remote_controls.request(body,getattr(self.client,"management_address",self.client.address)+":"+self.api.management.owner['session_id'],self.client)
             elif operation == "activity":
                 result = self.api.activity.snapshot(self.api._clients.values())
             elif operation == "current":
@@ -118,16 +161,19 @@ class AndroidCurrentChannel:
             elif operation == "slaves":
                 result = await self.api.slave_settings(body, self.client.host_ip)
             elif operation == "screenshot":
-                targets = [c for c in self.api._clients.values() if c.host_ip == body.get("slave_host")
-                           and c.port == int(body.get("slave_port", 9527))]
-                if len(targets) != 1:
-                    raise ValueError("从机未配置或目标不唯一")
-                result = await self.api.request(targets[0].slave_id, 0x0301,
-                    {"width": 640, "height": 360, "quality": 65}, 0x0381, timeout=15)
+                if body.get("target") == "host":
+                    from cloud_pc.host_program.screen_capture import capture_host_screen
+                    result = await asyncio.to_thread(capture_host_screen)
+                    result=self.api.management.authorize(session,identity) or result
+                    await self.request(0x0606, {"request_id": request_id, "result": result}, 0x0686)
+                    return
+                result = await self.api.management_screenshot(body)
             else:
                 raise ValueError("不支持的管理操作")
         except Exception as exc:
             result = {"ok": False, "error": str(exc)[:160]}
+        if operation not in ('management_activate','management_release'):
+            result=self.api.management.authorize(session,getattr(self.client,'management_address',self.client.address)) or result
         if activity_id:
             self.api.activity.record(self.client.host_ip, "转发Codex " + operation.upper(),
                                      "完成" if result.get("ok") else "失败", activity_id)

@@ -28,7 +28,7 @@ class HostIPTests(unittest.TestCase):
         self.assertEqual(client.base_url, 'http://127.0.0.1:19528')
 
     def test_bridge_uses_target_and_rejects_invalid_ip(self):
-        bridge = ManagementBridge()
+        bridge = ManagementBridge(auth_key='a'*64)
         with patch('socket.create_connection', side_effect=OSError('test')) as connect:
             bridge.register('activate', {'host_ip': '192.168.4.10'})
             self.assertEqual(connect.call_args.args[0], ('192.168.4.10', 19526))

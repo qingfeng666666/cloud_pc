@@ -26,12 +26,9 @@ from common.portable_config import ConfigStore
 from common.release import __version__
 
 
-def setup_logging(level: str = "INFO") -> None:
-    logging.basicConfig(
-        level=getattr(logging, level.upper(), logging.INFO),
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
-    )
+def setup_logging(level: str = "INFO", path=None) -> None:
+    from cloud_pc.host_program.daily_logging import configure
+    configure(level, os.environ.get('CLOUD_HOST_LOG') or str(path or Path.cwd()/'host.log'))
 
 
 def parse_slave_address(value: str) -> tuple[str, int]:
@@ -44,11 +41,22 @@ def parse_slave_address(value: str) -> tuple[str, int]:
     return text, DEFAULT_SLAVE_PORT
 
 
-def create_clients(addresses: Iterable[str]) -> list[SlaveClient]:
-    clients: list[SlaveClient] = []
-    for address in addresses:
-        host, port = parse_slave_address(address)
-        clients.append(SlaveClient(host, port))
+def create_clients(addresses: Iterable[str],settings=None) -> list[SlaveClient]:
+    from common.slave_targets import normalize_targets
+    import uuid
+    settings=settings or {}
+    clients=[];named={}
+    for target in normalize_targets(list(addresses)):
+        first=target['routes'][0];address=f"{first['host']}:{first['port']}"
+        sid=uuid.uuid5(uuid.NAMESPACE_URL,'cloudpc:'+target['name']).hex[:12] if target['named'] else ''
+        client=SlaveClient(first['host'],first['port'],slave_id=sid,
+                           auth_key=settings.get('auth_keys',{}).get(address,''),
+                           allow_legacy=address in settings.get('legacy_slaves',[]))
+        client.candidates=target['routes'];client.config_name=target['name'] if target['named'] else ''
+        client.config_entry=target['config'];client._candidate_auth=settings.get('auth_keys',{})
+        client._candidate_legacy=settings.get('legacy_slaves',[])
+        client._resolve_via=lambda name: named.get(name)
+        named[target['name']]=client;clients.append(client)
     return clients
 
 
@@ -151,11 +159,15 @@ def main() -> int:
         if changed: settings = store.update(changed)
         if not args.llm_config: args.llm_config = str(store.path)
     except (ValueError, OSError) as error: parser.error(str(error))
-    setup_logging(args.log_level)
+    setup_logging(args.log_level, store.path.parent/'host.log')
     logging.getLogger('host').info('配置文件：%s', store.path)
 
-    addresses = list(dict.fromkeys([*args.slave, *args.current_slave]))
-    clients = create_clients(addresses)
+    import json
+    addresses=[];seen=set()
+    for entry in [*args.slave,*args.current_slave]:
+        key=json.dumps(entry,sort_keys=True)
+        if key not in seen:addresses.append(entry);seen.add(key)
+    clients = create_clients(addresses,settings)
     try:
         grants = [parse_relay_grant(value) for value in args.relay_grant]
     except ValueError as exc:

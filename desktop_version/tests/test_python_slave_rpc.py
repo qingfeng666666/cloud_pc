@@ -15,12 +15,32 @@ from host.relay import RelayRouter
 from slave.file_service import FileService
 
 
-@unittest.skipUnless(importlib.util.find_spec("numpy"), "Slave capture requires numpy")
 class PythonSlaveTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disconnect_keeps_slave_accepting_connections(self):
+        from slave.connection import SlaveServer
+        from common.protocol import pack_message,MessageReader,TYPE_HANDSHAKE_REQ,TYPE_HANDSHAKE_ACK,TYPE_DISCONNECT
+        with tempfile.TemporaryDirectory() as root:
+            slave=SlaveServer(allowed_hosts=['127.0.0.1']);slave.file_service=FileService(root);slave._running=True
+            server=await asyncio.start_server(slave._handle_connection,'127.0.0.1',0)
+            try:
+                for _ in range(2):
+                    reader,writer=await asyncio.open_connection('127.0.0.1',server.sockets[0].getsockname()[1])
+                    writer.write(pack_message(TYPE_HANDSHAKE_REQ,{'host_name':'Host','capabilities':[]}));await writer.drain()
+                    messages=MessageReader(reader)
+                    kind,_=await asyncio.wait_for(messages.read_one(),2)
+                    self.assertEqual(kind,TYPE_HANDSHAKE_ACK)
+                    writer.write(pack_message(TYPE_DISCONNECT,{}));await writer.drain()
+                    self.assertEqual(await asyncio.wait_for(reader.read(),2),b'')
+                    writer.close();await writer.wait_closed()
+                    self.assertFalse(slave._shutdown_requested)
+                    self.assertTrue(slave._running)
+            finally:
+                server.close();await server.wait_closed();slave._running=False
+
     async def test_actual_slave_bidirectional_relay(self):
         from slave.connection import SlaveServer
         with tempfile.TemporaryDirectory() as root:
-            slaves = [SlaveServer(), SlaveServer()]
+            slaves = [SlaveServer(allowed_hosts=['127.0.0.1','127.0.0.2']), SlaveServer(allowed_hosts=['127.0.0.1','127.0.0.2'])]
             servers = []
             clients = []
             loops = []

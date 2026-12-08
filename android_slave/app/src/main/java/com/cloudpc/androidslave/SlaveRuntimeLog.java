@@ -8,12 +8,17 @@ import java.nio.charset.StandardCharsets;
 /** Metadata-only persistent diagnostics available even if CLDC never starts. */
 final class SlaveRuntimeLog {
     private static File file;
+    private static RuntimeLogFile storage;
+    private static Context app;
+    private static volatile boolean foreground;
     static synchronized void init(Context context) {
         File base = context.getExternalFilesDir(null);
         if (base == null) base = context.getFilesDir();
         File root = new File(base, "shared");
         root.mkdirs();
-        file = new File(root, "slave_runtime.log");
+        app = context.getApplicationContext();
+        File next = new File(root, "slave_runtime.log");
+        if (!next.equals(file)) { file = next; storage = new RuntimeLogFile(file); }
     }
     static String redact(String text) {
         return text.replaceAll("[A-Za-z0-9+/]{43}=", "[REDACTED_KEY]")
@@ -22,12 +27,9 @@ final class SlaveRuntimeLog {
     static synchronized void record(String event, String detail, Throwable failure) {
         if (file == null) return;
         try {
-            if (file.length() > 1024 * 1024) {
-                File previous = new File(file.getParentFile(), "slave_runtime.previous.log");
-                if (previous.exists() && !previous.delete()) throw new IOException("Log rotation failed");
-                if (!file.renameTo(previous)) throw new IOException("Log rotation failed");
-            }
+            storage.prepare(System.currentTimeMillis());
             JSONObject item = new JSONObject().put("time_ms", System.currentTimeMillis())
+                .put("elapsed_ms", android.os.SystemClock.elapsedRealtime())
                 .put("version", BuildConfig.VERSION_NAME).put("pid", android.os.Process.myPid())
                 .put("thread", Thread.currentThread().getName()).put("event", event)
                 .put("detail", redact(detail));
@@ -41,13 +43,32 @@ final class SlaveRuntimeLog {
         } catch (Exception ex) { android.util.Log.e("CloudSlaveLog", "Cannot persist runtime log", ex); }
     }
     static synchronized String tail() throws IOException {
-        if (file == null || !file.exists()) return "暂无运行日志";
-        try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
-            input.seek(Math.max(0, input.length() - 65536));
-            byte[] bytes = new byte[(int)(input.length() - input.getFilePointer())];
-            input.readFully(bytes);
-            return new String(bytes, StandardCharsets.UTF_8);
-        }
+        if (file == null) return "暂无运行日志";
+        storage.prepare(System.currentTimeMillis());
+        String text = storage.tail(100);
+        return text.isEmpty() ? "暂无运行日志" : text;
+    }
+    static void visibility(boolean visible) {
+        foreground = visible;
+        record("app_visibility", "foreground=" + visible, null);
+        runtimeState("activity");
+    }
+    static void runtimeState(String reason) {
+        Context context = app;
+        if (context == null) return;
+        try {
+            android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
+            android.app.KeyguardManager keys = context.getSystemService(android.app.KeyguardManager.class);
+            android.app.ActivityManager activity = context.getSystemService(android.app.ActivityManager.class);
+            android.app.ActivityManager.RunningAppProcessInfo info = new android.app.ActivityManager.RunningAppProcessInfo();
+            android.app.ActivityManager.getMyMemoryState(info);
+            record("runtime_state", "reason=" + reason + " foreground=" + foreground
+                + " interactive=" + power.isInteractive() + " locked=" + keys.isKeyguardLocked()
+                + " power_save=" + power.isPowerSaveMode() + " device_idle=" + power.isDeviceIdleMode()
+                + " battery_optimization_exempt=" + power.isIgnoringBatteryOptimizations(context.getPackageName())
+                + " background_restricted=" + activity.isBackgroundRestricted()
+                + " process_importance=" + info.importance, null);
+        } catch (RuntimeException error) { record("runtime_state_failed", reason, error); }
     }
     static synchronized String path() { return file == null ? "" : file.getAbsolutePath(); }
 }

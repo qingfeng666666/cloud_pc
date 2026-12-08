@@ -1,0 +1,38 @@
+{
+  "apps": [
+    {
+      "id": "endfield",
+      "title": "终末地（官方启动器）",
+      "mode": "native_desktop",
+      "command": [
+        "G:\\Hypergryph Launcher\\Launcher.exe",
+        "--game=Endfield",
+        "--reason=4"
+      ],
+      "cwd": "G:\\Hypergryph Launcher"
+    },
+    {
+      "id": "virtual-notepad",
+      "title": "虚拟桌面记事本",
+      "mode": "gpu_virtual",
+      "command": [
+        "C:\\Windows\\System32\\notepad.exe"
+      ],
+      "monitor": "\\\\.\\DISPLAY2",
+      "window_title": "记事本"
+    },
+    {
+      "id": "offscreen-demo",
+      "title": "离屏交互示例",
+      "mode": "offscreen",
+      "command": [
+        "G:\\python\\envs\\JR\\python.exe",
+        "-u",
+        "G:\\eu5_project\\cloud_stream_probe\\offscreen_example.py"
+      ],
+      "width": 640,
+      "height": 360,
+      "pixel_format": "bgra"
+    }
+  ]
+}
